@@ -1,0 +1,38 @@
+#ifndef SCENARIO_H
+#define SCENARIO_H
+
+#include "core/Types.h"
+#include <optional>
+
+struct UAVSpec {
+    int id = 0;
+
+    UAVType type = UAVType::Recon;
+
+    Vec2 position;
+
+    double maxSpeed = 0.0;
+    double batteryPct = 100.0;
+    double commRange = 0.0;
+
+    Vec2 target;
+};
+
+struct Scenario {
+    int version = 1;
+
+    std::optional<unsigned int> seed;
+
+    MapSpec map;
+    BaseSpec base;
+
+    std::vector<UAVSpec> uavs;
+
+    std::vector<ZoneSpec> obstacles;
+    std::vector<ThreatZone> radarZones;
+    std::vector<ZoneSpec> noFlyZones;
+
+    FormationType formation = FormationType::None;
+};
+
+#endif
