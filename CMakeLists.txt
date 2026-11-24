@@ -45,3 +45,12 @@ add_executable(sensor_test
 target_link_libraries(sensor_test PRIVATE aerogrid_core)
 
 add_test(NAME SensorTest COMMAND sensor_test)
+
+# Interface Test
+add_executable(interfaces_test
+    tests/core/InterfacesTest.cpp
+)
+
+target_link_libraries(interfaces_test PRIVATE aerogrid_core)
+
+add_test(NAME InterfacesTest COMMAND interfaces_test)

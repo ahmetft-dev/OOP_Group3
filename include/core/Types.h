@@ -2,6 +2,10 @@
 #define TYPES_H
 
 #include <cmath>
+#include <vector>
+#include <string>
+
+// ==================== VECTOR ====================
 
 struct Vec2 {
     double x = 0.0;
@@ -17,6 +21,12 @@ struct Vec2 {
 
     Vec2 operator*(double scalar) const {
         return {x * scalar, y * scalar};
+    }
+
+    Vec2& operator+=(const Vec2& other) {
+        x += other.x;
+        y += other.y;
+        return *this;
     }
 
     double length() const {
@@ -37,6 +47,8 @@ struct Vec2 {
     }
 };
 
+// ==================== ENUMS ====================
+
 enum class UAVType {
     Recon,
     Cargo,
@@ -56,6 +68,95 @@ enum class CommStatus {
     Connected,
     Relayed,
     Disconnected
+};
+
+enum class FormationType {
+    None,
+    V,
+    Circle
+};
+
+enum class ZoneShape {
+    Rectangle,
+    Circle
+};
+
+// ==================== WORLD TYPES ====================
+
+struct MapSpec {
+    double width = 800.0;
+    double height = 600.0;
+    double cellSize = 20.0;
+};
+
+struct BaseSpec {
+    Vec2 position;
+    double commRange = 250.0;
+};
+
+struct ZoneSpec {
+    std::string id;
+    ZoneShape shape = ZoneShape::Rectangle;
+
+    Vec2 position;
+
+    double width = 0.0;
+    double height = 0.0;
+    double radius = 0.0;
+};
+
+struct ThreatZone {
+    std::string id;
+    Vec2 center;
+
+    double radius = 0.0;
+    double cost = 0.0;
+};
+
+// ==================== UAV SNAPSHOT ====================
+
+struct UAVSnapshot {
+    int id = 0;
+
+    UAVType type = UAVType::Recon;
+
+    Vec2 position;
+
+    double headingRad = 0.0;
+    double speed = 0.0;
+    double altitude = 0.0;
+    double batteryPct = 100.0;
+
+    FlightMode flightMode = FlightMode::Idle;
+    CommStatus commStatus = CommStatus::Disconnected;
+
+    std::vector<Vec2> plannedPath;
+
+    Vec2 velocity;
+    Vec2 target;
+
+    double maxSpeed = 0.0;
+    double commRange = 0.0;
+};
+
+// ==================== WORLD SNAPSHOT ====================
+
+struct WorldSnapshot {
+    double simTimeSec = 0.0;
+    int mapRevision = 0;
+
+    std::vector<UAVSnapshot> uavs;
+    std::vector<ThreatZone> threats;
+
+    MapSpec map;
+    BaseSpec base;
+
+    std::vector<ZoneSpec> obstacles;
+    std::vector<ZoneSpec> noFlyZones;
+
+    FormationType formation = FormationType::None;
+
+    bool running = false;
 };
 
 #endif
