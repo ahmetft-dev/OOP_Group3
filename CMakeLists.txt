@@ -10,6 +10,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_library(aerogrid_core STATIC
     src/core/SimEntity.cpp
     src/core/Battery.cpp
+    src/core/GpsSensor.cpp
+    src/core/CommTransceiver.cpp
 )
 
 target_include_directories(aerogrid_core PUBLIC include)
@@ -34,3 +36,12 @@ add_executable(battery_test
 target_link_libraries(battery_test PRIVATE aerogrid_core)
 
 add_test(NAME BatteryTest COMMAND battery_test)
+
+# Sensor Test
+add_executable(sensor_test
+    tests/core/SensorTest.cpp
+)
+
+target_link_libraries(sensor_test PRIVATE aerogrid_core)
+
+add_test(NAME SensorTest COMMAND sensor_test)
