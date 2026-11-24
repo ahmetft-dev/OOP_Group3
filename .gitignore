@@ -1,0 +1,18 @@
+# Build files
+build/
+cmake-build-*/
+
+# IDE files
+.vscode/
+.idea/
+*.user
+
+# Compiled files
+*.exe
+*.o
+*.obj
+*.dll
+*.a
+
+# Python cache
+__pycache__/
