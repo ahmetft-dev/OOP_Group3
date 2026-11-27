@@ -1,0 +1,111 @@
+{
+  "scenarioName": "AeroGrid_Mock_Test_01",
+  "map": {
+    "width": 800,
+    "height": 600,
+    "gridResolution": 20
+  },
+  "base": {
+    "id": "BASE_01",
+    "position": { "x": 60, "y": 540 },
+    "commRange": 250
+  },
+  "obstacles": [
+    {
+      "id": "OBS_01",
+      "shape": "Rectangle",
+      "x": 280,
+      "y": 180,
+      "width": 80,
+      "height": 120
+    },
+    {
+      "id": "OBS_02",
+      "shape": "Rectangle",
+      "x": 520,
+      "y": 360,
+      "width": 100,
+      "height": 60
+    }
+  ],
+  "noFlyZones": [
+    {
+      "id": "NFZ_01",
+      "shape": "Circle",
+      "center": { "x": 420, "y": 150 },
+      "radius": 65
+    }
+  ],
+  "threatZones": [
+    {
+      "id": "RADAR_01",
+      "type": "Radar",
+      "shape": "Circle",
+      "center": { "x": 580, "y": 240 },
+      "radius": 95,
+      "riskLevel": 0.85
+    }
+  ],
+  "uavs": [
+    {
+      "id": "UAV_01",
+      "type": "Recon",
+      "position": { "x": 80, "y": 500 },
+      "target": { "x": 720, "y": 100 },
+      "headingRad": -0.52,
+      "maxSpeed": 45.0,
+      "battery": 100.0,
+      "commRange": 180.0
+    },
+    {
+      "id": "UAV_02",
+      "type": "Recon",
+      "position": { "x": 110, "y": 520 },
+      "target": { "x": 680, "y": 140 },
+      "headingRad": -0.48,
+      "maxSpeed": 45.0,
+      "battery": 95.0,
+      "commRange": 180.0
+    },
+    {
+      "id": "UAV_03",
+      "type": "Cargo",
+      "position": { "x": 90, "y": 550 },
+      "target": { "x": 700, "y": 480 },
+      "headingRad": -0.10,
+      "maxSpeed": 30.0,
+      "battery": 88.0,
+      "commRange": 150.0
+    },
+    {
+      "id": "UAV_04",
+      "type": "Cargo",
+      "position": { "x": 130, "y": 560 },
+      "target": { "x": 650, "y": 510 },
+      "headingRad": -0.08,
+      "maxSpeed": 30.0,
+      "battery": 92.0,
+      "commRange": 150.0
+    },
+    {
+      "id": "UAV_05",
+      "type": "Relay",
+      "position": { "x": 180, "y": 440 },
+      "target": { "x": 380, "y": 320 },
+      "headingRad": -0.60,
+      "maxSpeed": 38.0,
+      "battery": 100.0,
+      "commRange": 280.0
+    },
+    {
+      "id": "UAV_06",
+      "type": "Relay",
+      "position": { "x": 150, "y": 480 },
+      "target": { "x": 460, "y": 400 },
+      "headingRad": -0.35,
+      "maxSpeed": 38.0,
+      "battery": 97.0,
+      "commRange": 280.0
+    }
+  ]
+}
