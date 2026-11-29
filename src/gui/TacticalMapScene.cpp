@@ -1,0 +1,147 @@
+// TacticalMapScene.cpp
+#include "..\..\include\gui\TacticalMapScene.h"
+#include <QPainter>
+#include <QGraphicsSceneMouseEvent>
+#include <QSet>
+
+TacticalMapScene::TacticalMapScene(QObject* parent) : QGraphicsScene(parent) {
+    setSceneRect(0, 0, 800, 600);
+}
+
+void TacticalMapScene::setInteractionMode(InteractionMode mode) {
+    mode_ = mode;
+}
+
+void TacticalMapScene::setSelectedUavId(int uavId) {
+    selectedUavId_ = uavId;
+    for (auto it = uavItems_.begin(); it != uavItems_.end(); ++it) {
+        it.value()->setSelected(it.key() == uavId);
+    }
+}
+
+void TacticalMapScene::renderWorld(const WorldSnapshot& s) {
+    if (sceneRect().width() != s.width || sceneRect().height() != s.height) {
+        setSceneRect(0, 0, s.width, s.height);
+    }
+
+    // 1. Obstacles (Z=10)
+    QSet<int> activeObs;
+    for (const auto& obs : s.obstacles) {
+        activeObs.insert(obs.id);
+        if (!obstacleItems_.contains(obs.id)) {
+            auto* item = addRect(obs.rect, QPen(Qt::gray), QBrush(QColor(71, 85, 105)));
+            item->setZValue(10);
+            obstacleItems_.insert(obs.id, item);
+        } else {
+            obstacleItems_[obs.id]->setRect(obs.rect);
+        }
+    }
+    for (auto it = obstacleItems_.begin(); it != obstacleItems_.end();) {
+        if (!activeObs.contains(it.key())) {
+            removeItem(it.value());
+            delete it.value();
+            it = obstacleItems_.erase(it);
+        } else ++it;
+    }
+
+    // 2. Zones (Z=20 / 30)
+    QSet<int> activeZones;
+    for (const auto& z : s.zones) {
+        activeZones.insert(z.id);
+        if (!zoneItems_.contains(z.id)) {
+            auto* item = new ThreatZoneItem(z);
+            addItem(item);
+            zoneItems_.insert(z.id, item);
+        } else {
+            zoneItems_[z.id]->setZoneGeometry(z.center, z.radius, z.type);
+        }
+    }
+    for (auto it = zoneItems_.begin(); it != zoneItems_.end();) {
+        if (!activeZones.contains(it.key())) {
+            removeItem(it.value());
+            delete it.value();
+            it = zoneItems_.erase(it);
+        } else ++it;
+    }
+
+    // 3. UAVs & Paths (Z=40 / 50)
+    QSet<int> activeUavs;
+    for (const auto& u : s.uavs) {
+        activeUavs.insert(u.id);
+        if (!uavItems_.contains(u.id)) {
+            auto* item = new UAVGraphicsItem(u.id);
+            addItem(item);
+            uavItems_.insert(u.id, item);
+        }
+        uavItems_[u.id]->updateFromSnapshot(u);
+
+        if (!pathItems_.contains(u.id)) {
+            auto* pItem = new PathGraphicsItem();
+            addItem(pItem);
+            pathItems_.insert(u.id, pItem);
+        }
+        pathItems_[u.id]->setWaypoints(u.plannedPath);
+    }
+    for (auto it = uavItems_.begin(); it != uavItems_.end();) {
+        if (!activeUavs.contains(it.key())) {
+            removeItem(it.value());
+            delete it.value();
+            it = uavItems_.erase(it);
+        } else ++it;
+    }
+    for (auto it = pathItems_.begin(); it != pathItems_.end();) {
+        if (!activeUavs.contains(it.key())) {
+            removeItem(it.value());
+            delete it.value();
+            it = pathItems_.erase(it);
+        } else ++it;
+    }
+}
+
+void TacticalMapScene::drawBackground(QPainter* painter, const QRectF& rect) {
+    painter->fillRect(rect, QColor(15, 23, 42)); // Koyu harita zemini
+    QRectF sr = sceneRect();
+
+    painter->setPen(QPen(QColor(30, 41, 59), 1));
+    const int gridStep = 50;
+    for (int x = 0; x <= sr.width(); x += gridStep)
+        painter->drawLine(x, 0, x, sr.height());
+    for (int y = 0; y <= sr.height(); y += gridStep)
+        painter->drawLine(0, y, sr.width(), y);
+
+    painter->setPen(QPen(QColor(56, 189, 248, 120), 2));
+    painter->drawRect(sr);
+}
+
+void TacticalMapScene::mousePressEvent(QGraphicsSceneMouseEvent* event) {
+    QPointF pt = event->scenePos();
+
+    if (mode_ == InteractionMode::Select) {
+        QGraphicsScene::mousePressEvent(event);
+        for (auto* item : selectedItems()) {
+            if (auto* uav = dynamic_cast<UAVGraphicsItem*>(item)) {
+                selectedUavId_ = uav->uavId();
+                emit uavSelected(selectedUavId_);
+                return;
+            }
+        }
+        return;
+    }
+
+    if (!sceneRect().contains(pt)) {
+        emit statusMessage("Seçilen nokta harita sınırları dışında.");
+        return;
+    }
+
+    if (mode_ == InteractionMode::SetWaypoint) {
+        if (selectedUavId_ < 0) {
+            emit statusMessage("Hedef atamak için önce bir İHA seçin.");
+            return;
+        }
+        emit waypointRequested(selectedUavId_, pt);
+    } else if (mode_ == InteractionMode::AddRadar) {
+        emit addRadarRequested(pt, defaultZoneRadius_);
+    } else if (mode_ == InteractionMode::AddNoFly) {
+        emit addNoFlyRequested(pt, defaultZoneRadius_);
+    }
+}

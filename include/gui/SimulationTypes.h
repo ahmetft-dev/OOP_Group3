@@ -1,0 +1,170 @@
+#pragma once
+#include <QPointF>
+#include <QRectF>
+#include <QString>
+#include <QVector>
+#include <cmath>
+
+enum class UAVType { Recon, Cargo, Relay };
+enum class FlightMode { Moving, Evading, ReturningHome, Emergency };
+enum class CommStatus { Connected, Relayed, Disconnected };
+enum class ZoneType { Radar, NoFly };
+enum class InteractionMode { Select, SetWaypoint, AddRadar, AddNoFly, Pan };
+
+struct UAVSnapshot {
+    int id = 0;
+    UAVType type = UAVType::Recon;
+    QPointF position;
+    double headingRad = 0.0;
+    double speed = 0.0;
+    double altitude = 100.0;
+    double battery = 100.0;
+    FlightMode mode = FlightMode::Moving;
+    CommStatus comm = CommStatus::Connected;
+    QVector<QPointF> plannedPath;
+};
+
+struct ZoneSnapshot {
+    int id = 0;
+    ZoneType type = ZoneType::Radar;
+    QPointF center;
+    double radius = 50.0;
+};
+
+struct ObstacleSnapshot {
+    int id = 0;
+    QRectF rect;
+};
+
+struct WorldSnapshot {
+    double width = 800.0;
+    double height = 600.0;
+    double simTime = 0.0;
+    QVector<UAVSnapshot> uavs;
+    QVector<ZoneSnapshot> zones;
+    QVector<ObstacleSnapshot> obstacles;
+};
+
+// Üye 1'in sağlayacağı motor için arayüz sözleşmesi
+class ISimulationEngine {
+public:
+    virtual ~ISimulationEngine() = default;
+    virtual void start() = 0;
+    virtual void pause() = 0;
+    virtual void reset() = 0;
+    virtual bool isRunning() const = 0;
+    virtual void step(double dt) = 0;
+    virtual WorldSnapshot getSnapshot() const = 0;
+
+    virtual void setTarget(int uavId, const QPointF& point) = 0;
+    virtual void addThreat(const ZoneSnapshot& zone) = 0;
+    virtual void addNoFlyZone(const ZoneSnapshot& zone) = 0;
+    virtual void setFormation(const QString& formation) = 0;
+    virtual bool loadScenario(const QString& filePath, QString& errorOut) = 0;
+};
+
+// Bağımsız GUI testi için 6 İHA'lı Mock Motor
+class MockSimulationEngine : public ISimulationEngine {
+public:
+    MockSimulationEngine() { reset(); }
+
+    void start() override { running_ = true; }
+    void pause() override { running_ = false; }
+    bool isRunning() const override { return running_; }
+
+    void reset() override {
+        running_ = false;
+        nextZoneId_ = 100;
+        world_ = WorldSnapshot{};
+        world_.width = 800.0;
+        world_.height = 600.0;
+        world_.simTime = 0.0;
+
+        world_.obstacles.push_back({1, QRectF(320, 220, 80, 50)});
+        world_.zones.push_back({1, ZoneType::Radar, QPointF(550, 200), 90.0});
+        world_.zones.push_back({2, ZoneType::NoFly, QPointF(220, 420), 70.0});
+
+        const UAVType types[6] = {
+            UAVType::Recon, UAVType::Recon,
+            UAVType::Cargo, UAVType::Cargo,
+            UAVType::Relay, UAVType::Relay
+        };
+
+        for (int i = 0; i < 6; ++i) {
+            UAVSnapshot u;
+            u.id = i + 1;
+            u.type = types[i];
+            u.position = QPointF(80.0 + i * 35.0, 90.0 + i * 75.0);
+            u.headingRad = 0.0;
+            u.speed = 35.0 + i * 4.0;
+            u.altitude = 120.0 + i * 20.0;
+            u.battery = (i == 3) ? 18.0 : (95.0 - i * 8.0);
+            u.mode = (i == 3) ? FlightMode::ReturningHome : FlightMode::Moving;
+            u.comm = (i == 5) ? CommStatus::Disconnected : (i == 4 ? CommStatus::Relayed : CommStatus::Connected);
+            u.plannedPath = { u.position, QPointF(680.0, 80.0 + i * 80.0) };
+            world_.uavs.push_back(u);
+        }
+    }
+
+    void step(double dt) override {
+        if (!running_) return;
+        world_.simTime += dt;
+
+        for (auto& u : world_.uavs) {
+            if (u.plannedPath.size() >= 2) {
+                QPointF target = u.plannedPath.last();
+                QPointF diff = target - u.position;
+                double dist = std::hypot(diff.x(), diff.y());
+                if (dist > 3.0) {
+                    u.headingRad = std::atan2(diff.y(), diff.x());
+                    double move = std::min(dist, u.speed * dt);
+                    u.position += QPointF(std::cos(u.headingRad) * move, std::sin(u.headingRad) * move);
+                    u.plannedPath[0] = u.position;
+                }
+            }
+            u.battery = std::max(0.0, u.battery - 0.15 * dt);
+            if (u.battery < 20.0) u.mode = FlightMode::Emergency;
+        }
+    }
+
+    WorldSnapshot getSnapshot() const override { return world_; }
+
+    void setTarget(int uavId, const QPointF& point) override {
+        for (auto& u : world_.uavs) {
+            if (u.id == uavId) {
+                u.plannedPath = { u.position, point };
+                break;
+            }
+        }
+    }
+
+    void addThreat(const ZoneSnapshot& zone) override {
+        ZoneSnapshot z = zone;
+        z.id = nextZoneId_++;
+        z.type = ZoneType::Radar;
+        world_.zones.push_back(z);
+    }
+
+    void addNoFlyZone(const ZoneSnapshot& zone) override {
+        ZoneSnapshot z = zone;
+        z.id = nextZoneId_++;
+        z.type = ZoneType::NoFly;
+        world_.zones.push_back(z);
+    }
+
+    void setFormation(const QString&) override {}
+
+    bool loadScenario(const QString& filePath, QString& errorOut) override {
+        if (filePath.isEmpty()) {
+            errorOut = "Dosya yolu boş.";
+            return false;
+        }
+        reset();
+        return true;
+    }
+
+private:
+    bool running_ = false;
+    int nextZoneId_ = 100;
+    WorldSnapshot world_;
+};

@@ -1,111 +1,122 @@
 {
-  "scenarioName": "AeroGrid_Mock_Test_01",
-  "map": {
-    "width": 800,
-    "height": 600,
-    "gridResolution": 20
-  },
-  "base": {
-    "id": "BASE_01",
-    "position": { "x": 60, "y": 540 },
-    "commRange": 250
+  "scenario_name": "AeroGrid_Tactical_Test_01",
+  "world": {
+    "width": 800.0,
+    "height": 600.0
   },
   "obstacles": [
+    { "id": 1, "x": 300.0, "y": 210.0, "width": 90.0, "height": 55.0 },
+    { "id": 2, "x": 470.0, "y": 380.0, "width": 70.0, "height": 80.0 }
+  ],
+  "zones": [
     {
-      "id": "OBS_01",
-      "shape": "Rectangle",
-      "x": 280,
-      "y": 180,
-      "width": 80,
-      "height": 120
+      "id": 10,
+      "type": "Radar",
+      "center": { "x": 560.0, "y": 190.0 },
+      "radius": 95.0
     },
     {
-      "id": "OBS_02",
-      "shape": "Rectangle",
-      "x": 520,
-      "y": 360,
-      "width": 100,
-      "height": 60
-    }
-  ],
-  "noFlyZones": [
-    {
-      "id": "NFZ_01",
-      "shape": "Circle",
-      "center": { "x": 420, "y": 150 },
-      "radius": 65
-    }
-  ],
-  "threatZones": [
-    {
-      "id": "RADAR_01",
-      "type": "Radar",
-      "shape": "Circle",
-      "center": { "x": 580, "y": 240 },
-      "radius": 95,
-      "riskLevel": 0.85
+      "id": 11,
+      "type": "NoFly",
+      "center": { "x": 210.0, "y": 430.0 },
+      "radius": 75.0
     }
   ],
   "uavs": [
     {
-      "id": "UAV_01",
+      "id": 1,
       "type": "Recon",
-      "position": { "x": 80, "y": 500 },
-      "target": { "x": 720, "y": 100 },
-      "headingRad": -0.52,
-      "maxSpeed": 45.0,
-      "battery": 100.0,
-      "commRange": 180.0
+      "position": { "x": 80.0, "y": 90.0 },
+      "headingRad": 0.15,
+      "speed": 48.0,
+      "altitude": 150.0,
+      "battery": 94.0,
+      "mode": "Moving",
+      "comm": "Connected",
+      "plannedPath": [
+        { "x": 80.0, "y": 90.0 },
+        { "x": 350.0, "y": 110.0 },
+        { "x": 700.0, "y": 95.0 }
+      ]
     },
     {
-      "id": "UAV_02",
+      "id": 2,
       "type": "Recon",
-      "position": { "x": 110, "y": 520 },
-      "target": { "x": 680, "y": 140 },
-      "headingRad": -0.48,
-      "maxSpeed": 45.0,
-      "battery": 95.0,
-      "commRange": 180.0
+      "position": { "x": 110.0, "y": 175.0 },
+      "headingRad": -0.2,
+      "speed": 52.0,
+      "altitude": 165.0,
+      "battery": 81.5,
+      "mode": "Evading",
+      "comm": "Connected",
+      "plannedPath": [
+        { "x": 110.0, "y": 175.0 },
+        { "x": 420.0, "y": 140.0 },
+        { "x": 690.0, "y": 290.0 }
+      ]
     },
     {
-      "id": "UAV_03",
+      "id": 3,
       "type": "Cargo",
-      "position": { "x": 90, "y": 550 },
-      "target": { "x": 700, "y": 480 },
-      "headingRad": -0.10,
-      "maxSpeed": 30.0,
+      "position": { "x": 95.0, "y": 270.0 },
+      "headingRad": 0.0,
+      "speed": 30.0,
+      "altitude": 110.0,
+      "battery": 72.0,
+      "mode": "Moving",
+      "comm": "Connected",
+      "plannedPath": [
+        { "x": 95.0, "y": 270.0 },
+        { "x": 280.0, "y": 310.0 },
+        { "x": 660.0, "y": 320.0 }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "Cargo",
+      "position": { "x": 130.0, "y": 350.0 },
+      "headingRad": 3.14,
+      "speed": 28.0,
+      "altitude": 100.0,
+      "battery": 16.5,
+      "mode": "ReturningHome",
+      "comm": "Connected",
+      "plannedPath": [
+        { "x": 130.0, "y": 350.0 },
+        { "x": 50.0, "y": 350.0 }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "Relay",
+      "position": { "x": 240.0, "y": 220.0 },
+      "headingRad": 0.78,
+      "speed": 38.0,
+      "altitude": 220.0,
       "battery": 88.0,
-      "commRange": 150.0
+      "mode": "Moving",
+      "comm": "Relayed",
+      "plannedPath": [
+        { "x": 240.0, "y": 220.0 },
+        { "x": 410.0, "y": 300.0 },
+        { "x": 620.0, "y": 480.0 }
+      ]
     },
     {
-      "id": "UAV_04",
-      "type": "Cargo",
-      "position": { "x": 130, "y": 560 },
-      "target": { "x": 650, "y": 510 },
-      "headingRad": -0.08,
-      "maxSpeed": 30.0,
-      "battery": 92.0,
-      "commRange": 150.0
-    },
-    {
-      "id": "UAV_05",
+      "id": 6,
       "type": "Relay",
-      "position": { "x": 180, "y": 440 },
-      "target": { "x": 380, "y": 320 },
-      "headingRad": -0.60,
-      "maxSpeed": 38.0,
-      "battery": 100.0,
-      "commRange": 280.0
-    },
-    {
-      "id": "UAV_06",
-      "type": "Relay",
-      "position": { "x": 150, "y": 480 },
-      "target": { "x": 460, "y": 400 },
-      "headingRad": -0.35,
-      "maxSpeed": 38.0,
-      "battery": 97.0,
-      "commRange": 280.0
+      "position": { "x": 160.0, "y": 510.0 },
+      "headingRad": -0.52,
+      "speed": 35.0,
+      "altitude": 210.0,
+      "battery": 12.0,
+      "mode": "Emergency",
+      "comm": "Disconnected",
+      "plannedPath": [
+        { "x": 160.0, "y": 510.0 },
+        { "x": 390.0, "y": 520.0 },
+        { "x": 680.0, "y": 540.0 }
+      ]
     }
   ]
 }

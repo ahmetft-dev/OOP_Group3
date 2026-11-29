@@ -1,0 +1,105 @@
+// UAVGraphicsItem.cpp
+#include "..\..\include\gui\UAVGraphicsItem.h"
+#include <QPainter>
+#include <QtMath>
+
+UAVGraphicsItem::UAVGraphicsItem(int id, QGraphicsItem* parent)
+    : QGraphicsItem(parent) {
+    snapshot_.id = id;
+    setZValue(50);
+    setFlags(QGraphicsItem::ItemIsSelectable);
+    setAcceptHoverEvents(true);
+}
+
+void UAVGraphicsItem::updateFromSnapshot(const UAVSnapshot& s) {
+    snapshot_ = s;
+    setPos(s.position);
+    setRotation(qRadiansToDegrees(s.headingRad));
+
+    auto modeStr = [](FlightMode m) {
+        switch (m) {
+            case FlightMode::Moving: return "Moving";
+            case FlightMode::Evading: return "Evading";
+            case FlightMode::ReturningHome: return "Returning Home";
+            case FlightMode::Emergency: return "Emergency";
+        }
+        return "";
+    };
+    auto commStr = [](CommStatus c) {
+        switch (c) {
+            case CommStatus::Connected: return "Connected";
+            case CommStatus::Relayed: return "Relayed";
+            case CommStatus::Disconnected: return "Disconnected";
+        }
+        return "";
+    };
+
+    setToolTip(QString("UAV #%1\nSpeed: %2 m/s\nAlt: %3 m\nBattery: %4%\nMode: %5\nComm: %6")
+                   .arg(s.id)
+                   .arg(s.speed, 0, 'f', 1)
+                   .arg(s.altitude, 0, 'f', 0)
+                   .arg(s.battery, 0, 'f', 1)
+                   .arg(modeStr(s.mode))
+                   .arg(commStr(s.comm)));
+    update();
+}
+
+QRectF UAVGraphicsItem::boundingRect() const {
+    return QRectF(-22, -22, 44, 44);
+}
+
+void UAVGraphicsItem::paint(QPainter* painter, const QStyleOptionGraphicsItem*, QWidget*) {
+    painter->setRenderHint(QPainter::Antialiasing);
+
+    // Seçim halkası
+    if (isSelected()) {
+        painter->setPen(QPen(QColor(0, 255, 180), 2, Qt::DashLine));
+        painter->setBrush(Qt::NoBrush);
+        painter->drawEllipse(QRectF(-18, -18, 36, 36));
+    }
+
+    // Tip rengi
+    QColor bodyColor = QColor(56, 189, 248); // Recon (Mavi)
+    if (snapshot_.type == UAVType::Cargo) bodyColor = QColor(250, 204, 21); // Sarı
+    else if (snapshot_.type == UAVType::Relay) bodyColor = QColor(168, 85, 247); // Mor
+
+    if (snapshot_.mode == FlightMode::Emergency) bodyColor = QColor(239, 68, 68);
+
+    painter->setPen(QPen(Qt::white, 1.5));
+    painter->setBrush(bodyColor);
+
+    // Tip şekli (0 derece = +X yönü)
+    if (snapshot_.type == UAVType::Recon) {
+        QPolygonF tri;
+        tri << QPointF(14, 0) << QPointF(-10, -9) << QPointF(-6, 0) << QPointF(-10, 9);
+        painter->drawPolygon(tri);
+    } else if (snapshot_.type == UAVType::Cargo) {
+        painter->drawRect(QRectF(-10, -8, 20, 16));
+        painter->drawLine(10, 0, 14, 0);
+    } else {
+        QPolygonF diamond;
+        diamond << QPointF(12, 0) << QPointF(0, -10) << QPointF(-12, 0) << QPointF(0, 10);
+        painter->drawPolygon(diamond);
+    }
+
+    // Düşük batarya uyarısı
+    if (snapshot_.battery < 20.0) {
+        painter->setPen(QPen(Qt::red, 2));
+        painter->drawEllipse(QPointF(-12, -12), 4, 4);
+    }
+
+    // İletişim kopuk uyarısı
+    if (snapshot_.comm == CommStatus::Disconnected) {
+        painter->setPen(QPen(QColor(255, 140, 0), 2));
+        painter->drawLine(8, -14, 15, -7);
+        painter->drawLine(15, -14, 8, -7);
+    }
+
+    // ID etiketi (dönüşten etkilenmemesi için ters döndürülür)
+    painter->save();
+    painter->rotate(-rotation());
+    painter->setPen(Qt::white);
+    painter->setFont(QFont("Consolas", 8, QFont::Bold));
+    painter->drawText(QRectF(-15, 12, 30, 12), Qt::AlignCenter, QString("U%1").arg(snapshot_.id));
+    painter->restore();
+}

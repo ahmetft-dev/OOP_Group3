@@ -1,0 +1,44 @@
+#ifndef AEROGRID_TACTICAL_MAP_H
+#define AEROGRID_TACTICAL_MAP_H
+
+#include <QGraphicsScene>
+#include <QHash>
+#include <QGraphicsRectItem>
+#include "SimulationTypes.h"
+#include "UAVGraphicsItem.h"
+#include "ThreatZoneItem.h"
+#include "PathGraphicsItem.h"
+
+class TacticalMapScene : public QGraphicsScene {
+    Q_OBJECT
+public:
+    explicit TacticalMapScene(QObject* parent = nullptr);
+
+    void renderWorld(const WorldSnapshot& snapshot);
+    void setInteractionMode(InteractionMode mode);
+    void setSelectedUavId(int uavId);
+    void setDefaultZoneRadius(double radius) { defaultZoneRadius_ = radius; }
+
+signals:
+    void uavSelected(int uavId);
+    void waypointRequested(int uavId, const QPointF& worldPos);
+    void addRadarRequested(const QPointF& center, double radius);
+    void addNoFlyRequested(const QPointF& center, double radius);
+    void statusMessage(const QString& msg);
+
+protected:
+    void drawBackground(QPainter* painter, const QRectF& rect) override;
+    void mousePressEvent(QGraphicsSceneMouseEvent* event) override;
+
+private:
+    InteractionMode mode_ = InteractionMode::Select;
+    int selectedUavId_ = -1;
+    double defaultZoneRadius_ = 75.0;
+
+    QHash<int, UAVGraphicsItem*> uavItems_;
+    QHash<int, PathGraphicsItem*> pathItems_;
+    QHash<int, ThreatZoneItem*> zoneItems_;
+    QHash<int, QGraphicsRectItem*> obstacleItems_;
+};
+
+#endif

@@ -2,45 +2,42 @@
 #define AEROGRID_MAINWINDOW_H
 
 #include <QMainWindow>
-
-class QGraphicsScene;
-class QGraphicsView;
-class QComboBox;
-class QLabel;
-class QAction;
-class QActionGroup;
-class QTableWidget;
+#include <QTimer>
+#include <QTableView>
+#include <QStandardItemModel>
+#include <QSlider>
+#include "SimulationTypes.h"
+#include "TacticalMapScene.h"
+#include "TacticalMapView.h"
+#include "RadarSweepWidget.h"
+#include "ControlPanelDock.h"
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
-
 public:
     explicit MainWindow(QWidget* parent = nullptr);
-    ~MainWindow() override = default;
+    void bindEngine(ISimulationEngine* engine);
+    void refreshSnapshot();
 
 private slots:
+    void onSimulationTick();
     void onLoadJson();
-    void onStart();
-    void onPause();
-    void onReset();
-    void onFormationChanged(const QString& formation);
-    void onInteractionModeChanged(QAction* action);
 
 private:
     void applyDarkTheme();
-    void setupToolBar();
-    void setupCentralMap();
-    void setupRightPanel();
-    void setupBottomPanel();
-    void drawBackgroundGrid(int width, int height, int step);
-    void loadMockScenario(const QString& filePath);
+    void setupUi();
+    void updateTelemetryPlaceholder(const WorldSnapshot& s);
 
-    QGraphicsScene* m_scene = nullptr;
-    QGraphicsView* m_view = nullptr;
-    QComboBox* m_formationCombo = nullptr;
-    QLabel* m_selectedUavLabel = nullptr;
-    QActionGroup* m_modeGroup = nullptr;
-    QTableWidget* m_telemetryTable = nullptr;
+    ISimulationEngine* engine_ = nullptr;
+    QTimer simTimer_;
+    int selectedUavId_ = -1;
+
+    TacticalMapScene* mapScene_ = nullptr;
+    TacticalMapView* mapView_ = nullptr;
+    RadarSweepWidget* radarWidget_ = nullptr;
+    ControlPanelDock* controlPanel_ = nullptr;
+    QTableView* telemetryTable_ = nullptr;
+    QStandardItemModel* mockTelemetryModel_ = nullptr;
 };
 
-#endif // AEROGRID_MAINWINDOW_H
+#endif
