@@ -27,6 +27,7 @@ public:
     void setTarget(int uavId, Vec2 target);
     // A result applies only to the map revision, position, and target used to plan it.
     bool applyPathResult(int plannedMapRevision, const UAVSnapshot& plannedUav, const PathResult& result);
+    void applyCommStatusUpdates(const std::vector<CommStatusUpdate>& updates);
     void addThreat(const ThreatZone& threat);
     void addNoFlyZone(const ZoneSpec& zone);
     void changeFormation(FormationType formation);

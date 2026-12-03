@@ -248,6 +248,32 @@ bool SimulationEngine::applyPathResult(int plannedMapRevision, const UAVSnapshot
     return true;
 }
 
+void SimulationEngine::applyCommStatusUpdates(const std::vector<CommStatusUpdate>& updates) {
+    std::unordered_set<int> updatedIds;
+    std::vector<std::pair<UAV*, CommStatus>> pending;
+    updatedIds.reserve(updates.size());
+    pending.reserve(updates.size());
+
+    for (const CommStatusUpdate& update : updates) {
+        if (!updatedIds.insert(update.uavId).second) {
+            throw std::invalid_argument("Duplicate communication update for UAV ID: " + std::to_string(update.uavId));
+        }
+        switch (update.status) {
+            case CommStatus::Connected:
+            case CommStatus::Relayed:
+            case CommStatus::Disconnected:
+                break;
+            default:
+                throw std::invalid_argument("Unknown communication status for UAV ID: " + std::to_string(update.uavId));
+        }
+        pending.emplace_back(findUav(update.uavId).uav.get(), update.status);
+    }
+
+    for (const auto& [uav, status] : pending) {
+        uav->setCommStatus(status);
+    }
+}
+
 void SimulationEngine::planPendingPaths() {
     if (std::none_of(uavs.begin(), uavs.end(), [this](const RuntimeUav& aircraft) {
         return shouldReturnHome(aircraft) || (pathPlanner && aircraft.needsPath);
