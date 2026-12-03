@@ -234,16 +234,77 @@ void testRouteInvalidation() {
 void testBatteryLimitOnPath() {
     Scenario scenario = makeScenario();
     scenario.uavs[0].batteryPct = 0.005;
-    scenario.uavs[0].target = {60.0, 20.0};
-    SimulationEngine engine(scenario);
-    const WorldSnapshot request = engine.getSnapshot();
-    const PathResult route{true, {{20.0, 20.0}, {60.0, 20.0}}, {}};
-    check(engine.applyPathResult(request.mapRevision, request.uavs[0], route), "The battery-limited route should apply.");
+    scenario.base.position = {60.0, 20.0};
+    SimulationEngine engine(scenario, [](const WorldSnapshot&, const UAVSnapshot& request) {
+        return PathResult{true, {request.position, request.target}, {}};
+    });
     engine.start();
     engine.step(1.0);
     const UAVSnapshot stopped = engine.getSnapshot().uavs[0];
     check(near(stopped.position.x, 24.32) && stopped.batteryPct == 0.0 && stopped.speed == 0.0 &&
           stopped.flightMode == FlightMode::Emergency, "A depleted UAV should stop partway along its route.");
+}
+
+void testLowBatteryReturnDuringMission() {
+    Scenario scenario = makeScenario();
+    scenario.uavs[0].batteryPct = 20.01;
+    int returnRequests = 0;
+    SimulationEngine engine(scenario, [&](const WorldSnapshot& world, const UAVSnapshot& request) {
+        if (request.id == 21 && request.flightMode == FlightMode::ReturningHome) {
+            ++returnRequests;
+            check(request.target.x == world.base.position.x && request.target.y == world.base.position.y,
+                  "The planner should receive the base as the return target.");
+        }
+        return PathResult{true, {request.position, request.target}, {}};
+    });
+
+    engine.start();
+    engine.step(1.0);
+    const UAVSnapshot diverted = engine.getSnapshot().uavs[0];
+    check(diverted.batteryPct < 20.0 && diverted.position.x > 20.0 &&
+          diverted.flightMode == FlightMode::ReturningHome &&
+          diverted.plannedPath.empty() && diverted.speed == 0.0,
+          "Crossing the reserve should cancel the mission route at the end of the step.");
+    expectException<std::logic_error>([&] { engine.setTarget(21, {140.0, 100.0}); });
+
+    engine.step(0.05);
+    const UAVSnapshot inbound = engine.getSnapshot().uavs[0];
+    check(returnRequests == 1 && inbound.position.x < diverted.position.x && inbound.flightMode == FlightMode::ReturningHome,
+          "The UAV should follow its base route in ReturningHome mode.");
+    engine.step(5000.0);
+    const UAVSnapshot landed = engine.getSnapshot().uavs[0];
+    check(landed.position.x == scenario.base.position.x && landed.position.y == scenario.base.position.y &&
+          landed.speed == 0.0 && landed.flightMode == FlightMode::Completed && landed.batteryPct > 0.0,
+          "A UAV that arrives within the step should consume power only until landing.");
+    engine.addNoFlyZone({"far-zone", ZoneShape::Circle, {250.0, 20.0}, 0.0, 0.0, 5.0});
+    engine.step(1.0);
+    check(returnRequests == 1 && engine.getSnapshot().uavs[0].batteryPct == landed.batteryPct,
+          "Later steps should keep the landed UAV parked and should not request another route for it.");
+
+    engine.reset();
+    const UAVSnapshot restored = engine.getSnapshot().uavs[0];
+    check(restored.position.x == 20.0 && restored.target.x == 140.0 && near(restored.batteryPct, 20.01),
+          "Reset should restore the original mission and charge.");
+}
+
+void testReturnWithoutPlanner() {
+    Scenario scenario = makeScenario();
+    scenario.uavs[0].batteryPct = 20.0;
+    SimulationEngine engine(scenario);
+    engine.start();
+    engine.step(0.05);
+    const WorldSnapshot request = engine.getSnapshot();
+    const UAVSnapshot& waiting = request.uavs[0];
+    check(waiting.flightMode == FlightMode::ReturningHome && waiting.position.x == 20.0 &&
+          waiting.target.x == scenario.base.position.x && waiting.speed == 0.0,
+          "An initial charge at the threshold should request a return without moving off route.");
+    check(engine.applyPathResult(request.mapRevision, waiting, {false, {}, "Base unreachable"}) &&
+          engine.getSnapshot().uavs[0].flightMode == FlightMode::ReturningHome,
+          "An unavailable route should keep the UAV waiting in return mode.");
+    check(engine.applyPathResult(request.mapRevision, waiting, {true, {waiting.position, waiting.target}, {}}),
+          "A route supplied later should still be accepted.");
+    engine.step(0.05);
+    check(engine.getSnapshot().uavs[0].position.x < 20.0, "The UAV should begin moving when a path is supplied.");
 }
 
 void testAutomaticPathRequests() {
@@ -295,7 +356,9 @@ void testAutomaticPathRequests() {
 void testInvalidPlannerBatch() {
     bool failBatch = true;
     int calls = 0;
-    SimulationEngine engine(makeScenario(), [&](const WorldSnapshot&, const UAVSnapshot& request) {
+    Scenario scenario = makeScenario();
+    scenario.uavs[0].batteryPct = 20.0;
+    SimulationEngine engine(scenario, [&](const WorldSnapshot&, const UAVSnapshot& request) {
         ++calls;
         if (failBatch && request.id == 42) {
             return PathResult{true, {}, {}};
@@ -305,12 +368,12 @@ void testInvalidPlannerBatch() {
     engine.start();
     expectException<std::invalid_argument>([&] { engine.step(0.05); });
     WorldSnapshot unchanged = engine.getSnapshot();
-    check(calls == 2 && unchanged.simTimeSec == 0.0 && unchanged.uavs[0].plannedPath.empty(),
-          "A malformed result should leave earlier paths and simulation time untouched.");
+    check(calls == 2 && unchanged.simTimeSec == 0.0 && unchanged.uavs[0].plannedPath.empty() &&
+          unchanged.uavs[0].target.x == 140.0, "A malformed result should leave routes, targets, and time untouched.");
 
     failBatch = false;
     engine.step(0.05);
-    check(calls == 5 && engine.getSnapshot().uavs[0].position.x > 20.0,
+    check(calls == 5 && engine.getSnapshot().uavs[0].position.x < 20.0,
           "A corrected provider should receive all pending requests on the next step.");
 }
 
@@ -323,6 +386,8 @@ int main() {
     testWaypointFollowing();
     testRouteInvalidation();
     testBatteryLimitOnPath();
+    testLowBatteryReturnDuringMission();
+    testReturnWithoutPlanner();
     testAutomaticPathRequests();
     testInvalidPlannerBatch();
 }

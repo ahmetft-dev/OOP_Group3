@@ -59,7 +59,8 @@ void UAV::updateAlongPath(double dt) {
 
     Vec2 position = getPosition();
     Vec2 pathVelocity;
-    double remainingTime = poweredTime(dt);
+    const double poweredSeconds = poweredTime(dt);
+    double remainingTime = poweredSeconds;
     std::size_t reached = nextWaypoint;
 
     while (reached < plannedPath.size()) {
@@ -94,6 +95,7 @@ void UAV::updateAlongPath(double dt) {
     if (pathVelocity.x != 0.0 || pathVelocity.y != 0.0) {
         headingRad = std::atan2(pathVelocity.y, pathVelocity.x);
     }
+    const bool returnedHome = reached == plannedPath.size() && flightMode == FlightMode::ReturningHome;
     if (reached == plannedPath.size()) {
         clearPlannedPath();
         flightMode = FlightMode::Completed;
@@ -101,7 +103,10 @@ void UAV::updateAlongPath(double dt) {
         nextWaypoint = reached;
         velocity = pathVelocity;
     }
-    consumeEnergyForStep(dt);
+    consumeEnergyForStep(returnedHome ? poweredSeconds - remainingTime : dt);
+    if (returnedHome) {
+        flightMode = FlightMode::Completed;
+    }
 }
 
 UAVSnapshot UAV::getSnapshot() const {
@@ -128,6 +133,14 @@ Vec2 UAV::getGpsPosition() const {
 
 Vec2 UAV::getTarget() const noexcept {
     return target;
+}
+
+FlightMode UAV::getFlightMode() const noexcept {
+    return flightMode;
+}
+
+bool UAV::needsBatteryReturn() const {
+    return !battery.isEmpty() && battery.isLow();
 }
 
 void UAV::setVelocity(Vec2 newVelocity) {
@@ -162,7 +175,7 @@ void UAV::setTarget(Vec2 newTarget) {
     }
 }
 
-void UAV::setPlannedPath(std::vector<Vec2> remainingWaypoints) {
+void UAV::setPlannedPath(std::vector<Vec2> remainingWaypoints, FlightMode routeMode) {
     Vec2 previous = getPosition();
     for (const Vec2 waypoint : remainingWaypoints) {
         if (!isFinitePoint(waypoint) || !std::isfinite(previous.distanceTo(waypoint))) {
@@ -176,7 +189,7 @@ void UAV::setPlannedPath(std::vector<Vec2> remainingWaypoints) {
     if (battery.isEmpty()) {
         flightMode = FlightMode::Emergency;
     } else {
-        flightMode = plannedPath.empty() ? FlightMode::Completed : FlightMode::FollowingRoute;
+        flightMode = plannedPath.empty() ? FlightMode::Completed : routeMode;
     }
 }
 

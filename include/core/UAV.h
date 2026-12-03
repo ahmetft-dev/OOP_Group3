@@ -19,10 +19,12 @@ public:
     UAVSnapshot getSnapshot() const;
     Vec2 getGpsPosition() const;
     Vec2 getTarget() const noexcept;
+    FlightMode getFlightMode() const noexcept;
+    bool needsBatteryReturn() const;
 
     void setVelocity(Vec2 newVelocity);
     void setTarget(Vec2 newTarget);
-    void setPlannedPath(std::vector<Vec2> remainingWaypoints);
+    void setPlannedPath(std::vector<Vec2> remainingWaypoints, FlightMode routeMode = FlightMode::FollowingRoute);
     void clearPlannedPath() noexcept;
     void setFlightMode(FlightMode newMode) noexcept;
     void setCommStatus(CommStatus newStatus) noexcept;

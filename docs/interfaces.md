@@ -232,6 +232,19 @@ routes again. Each batch uses the same snapshot before movement. A result
 with no route is only retried after a new request. The scenario-only
 constructor still accepts externally planned routes via `applyPathResult`.
 
+### Low-battery return
+
+At the start and end of each running step, Core checks the Battery reserve
+threshold (20 percent). A UAV with remaining charge at or below the threshold
+cancels its mission route and sets its target to the scenario base. Its mode
+is ReturningHome while it waits for a route and while it follows that route.
+
+If no valid route to the base is available, the UAV stays in place. A depleted
+battery sets Emergency before arrival. At the base the return completes and
+the UAV stops consuming power. Reset restores the scenario and clears the
+return order. Mission targets cannot override a return order, including after
+arrival at the base.
+
 ## 12. Steering Contract
 
 SteeringCommand contains a UAV ID and desired velocity.
