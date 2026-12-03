@@ -265,6 +265,17 @@ snapshot for all UAVs in a simulation step.
 
 CommStatusUpdate contains a UAV ID and CommStatus.
 
+```cpp
+void SimulationEngine::applyCommStatusUpdates(
+    const std::vector<CommStatusUpdate>& updates
+);
+```
+
+The engine validates the full batch before applying it. Unknown or repeated
+UAV IDs and invalid communication states are rejected. The updates appear in
+the next snapshot without changing flight mode. UAVs omitted from the batch
+keep their communication state. Reset restores Disconnected for every UAV.
+
 RelayAssignment contains the relay UAV ID and the
 optional assignment target and assigned UAV ID.
 

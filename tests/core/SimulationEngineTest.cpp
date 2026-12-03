@@ -377,6 +377,52 @@ void testInvalidPlannerBatch() {
           "A corrected provider should receive all pending requests on the next step.");
 }
 
+void testCommunicationUpdates() {
+    Scenario scenario = makeScenario();
+    scenario.uavs[1].batteryPct = 20.0;
+    SimulationEngine engine(scenario);
+    engine.start();
+    engine.step(0.05);
+    const WorldSnapshot before = engine.getSnapshot();
+    check(before.uavs[0].commStatus == CommStatus::Disconnected &&
+          before.uavs[1].flightMode == FlightMode::ReturningHome,
+          "The fixture should contain a disconnected UAV and a low-battery return.");
+
+    engine.applyCommStatusUpdates({{42, CommStatus::Relayed}, {21, CommStatus::Connected}});
+    const WorldSnapshot updated = engine.getSnapshot();
+    check(updated.uavs[0].commStatus == CommStatus::Connected &&
+          updated.uavs[1].commStatus == CommStatus::Relayed &&
+          updated.uavs[2].commStatus == CommStatus::Disconnected,
+          "Updates should match by ID and preserve omitted UAVs.");
+    check(updated.uavs[1].flightMode == FlightMode::ReturningHome &&
+          updated.uavs[1].target.x == before.uavs[1].target.x && updated.simTimeSec == before.simTimeSec,
+          "Changing communication status should not change the flight, target, or clock.");
+    check(before.uavs[0].commStatus == CommStatus::Disconnected, "Older snapshots should remain unchanged.");
+
+    expectException<std::out_of_range>([&] {
+        engine.applyCommStatusUpdates({{21, CommStatus::Disconnected}, {99, CommStatus::Relayed}});
+    });
+    expectException<std::invalid_argument>([&] {
+        engine.applyCommStatusUpdates({{21, CommStatus::Disconnected}, {21, CommStatus::Relayed}});
+    });
+    expectException<std::invalid_argument>([&] {
+        engine.applyCommStatusUpdates({{21, CommStatus::Disconnected}, {42, static_cast<CommStatus>(42)}});
+    });
+    engine.applyCommStatusUpdates({});
+    const WorldSnapshot preserved = engine.getSnapshot();
+    check(preserved.uavs[0].commStatus == CommStatus::Connected &&
+          preserved.uavs[1].commStatus == CommStatus::Relayed,
+          "Invalid or empty batches should leave prior statuses untouched.");
+
+    engine.applyCommStatusUpdates({{21, CommStatus::Disconnected}});
+    check(engine.getSnapshot().uavs[0].commStatus == CommStatus::Disconnected,
+          "A later update should report loss of connection.");
+    engine.reset();
+    for (const UAVSnapshot& uav : engine.getSnapshot().uavs) {
+        check(uav.commStatus == CommStatus::Disconnected, "Reset should clear communication updates.");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -390,4 +436,5 @@ int main() {
     testReturnWithoutPlanner();
     testAutomaticPathRequests();
     testInvalidPlannerBatch();
+    testCommunicationUpdates();
 }
