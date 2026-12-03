@@ -1,11 +1,14 @@
 #include "core/UAV.h"
 #include "io/Scenario.h"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 #include <utility>
 
 namespace {
+
+constexpr double secondsPerHour = 3600.0;
 
 bool isFinitePoint(Vec2 point) {
     return std::isfinite(point.x) && std::isfinite(point.y);
@@ -13,13 +16,17 @@ bool isFinitePoint(Vec2 point) {
 
 } // namespace
 
-UAV::UAV(const UAVSpec& spec, double batteryCapacityWh)
+UAV::UAV(const UAVSpec& spec, double batteryCapacityWh, double powerDrawWatts)
     : SimEntity(spec.id, spec.position),
       battery(batteryCapacityWh, spec.batteryPct),
+      powerWhPerSecond(powerDrawWatts / secondsPerHour),
       gps(spec.position),
       transceiver(spec.commRange),
       maxSpeed(spec.maxSpeed),
       target(spec.target) {
+    if (!std::isfinite(powerDrawWatts) || powerDrawWatts < 0.0) {
+        throw std::invalid_argument("UAV power draw must be finite and non-negative.");
+    }
     if (!std::isfinite(maxSpeed) || maxSpeed < 0.0) {
         throw std::invalid_argument("UAV max speed must be finite and non-negative.");
     }
@@ -33,10 +40,21 @@ void UAV::update(double dt) {
         throw std::invalid_argument("UAV time step must be finite and positive.");
     }
 
-    const Vec2 nextPosition = getPosition() + velocity * dt;
+    const double availableWh = battery.remainingEnergyWh();
+    const double requestedWh = powerWhPerSecond * dt;
+
+    double poweredTime = dt;
+    if (battery.isEmpty()) {
+        poweredTime = 0.0;
+    } else if (requestedWh >= availableWh) {
+        poweredTime = std::min(dt, availableWh / powerWhPerSecond);
+    }
+
+    const Vec2 nextPosition = getPosition() + velocity * poweredTime;
     // GPS rejects non-finite coordinates before the entity position is changed.
     gps.update(nextPosition);
     setPosition(nextPosition);
+    consumeEnergyWh(std::min(requestedWh, availableWh));
 }
 
 UAVSnapshot UAV::getSnapshot() const {
@@ -65,6 +83,9 @@ void UAV::setVelocity(Vec2 newVelocity) {
     const double speed = newVelocity.length();
     if (!std::isfinite(speed)) {
         throw std::invalid_argument("UAV velocity must have a finite magnitude.");
+    }
+    if (battery.isEmpty()) {
+        return;
     }
 
     velocity = newVelocity;
@@ -106,4 +127,8 @@ void UAV::setCommStatus(CommStatus newStatus) noexcept {
 
 void UAV::consumeEnergyWh(double amount) {
     battery.consumeWh(amount);
+    if (battery.isEmpty()) {
+        velocity = {};
+        flightMode = FlightMode::Emergency;
+    }
 }

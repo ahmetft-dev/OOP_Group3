@@ -23,11 +23,12 @@ public:
     void setCommStatus(CommStatus newStatus) noexcept;
 
 protected:
-    UAV(const UAVSpec& spec, double batteryCapacityWh);
+    UAV(const UAVSpec& spec, double batteryCapacityWh, double powerDrawWatts = 0.0);
     void consumeEnergyWh(double amount);
 
 private:
     Battery battery;
+    double powerWhPerSecond;
     GpsSensor gps;
     CommTransceiver transceiver;
     double maxSpeed;
