@@ -37,9 +37,13 @@ private:
     struct RuntimeUav {
         std::unique_ptr<UAV> uav;
         bool needsPath = true;
+        bool batteryReturnOrdered = false;
     };
 
     RuntimeUav& findUav(int uavId);
+    static bool shouldReturnHome(const RuntimeUav& aircraft);
+    bool hasReturnedHome(const RuntimeUav& aircraft) const;
+    void beginReturnHome(RuntimeUav& aircraft);
     void planPendingPaths();
     static void installPath(RuntimeUav& aircraft, std::optional<std::vector<Vec2>> path);
     void invalidatePlannedPaths() noexcept;
