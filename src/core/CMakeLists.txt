@@ -3,6 +3,7 @@ add_library(aerogrid_core STATIC
     Battery.cpp
     GpsSensor.cpp
     CommTransceiver.cpp
+    UAV.cpp
 )
 
 target_link_libraries(aerogrid_core
