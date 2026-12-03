@@ -423,6 +423,93 @@ void testCommunicationUpdates() {
     }
 }
 
+void testRelayAssignments() {
+    std::vector<Vec2> relayRequests;
+    SimulationEngine engine(makeScenario(), [&](const WorldSnapshot&, const UAVSnapshot& request) {
+        if (request.id == 63) {
+            relayRequests.push_back(request.target);
+        }
+        return PathResult{true, {request.position, request.target}, {}};
+    });
+    engine.setTarget(63, {110.0, 100.0});
+    engine.start();
+    engine.step(0.05);
+    check(relayRequests.size() == 1 && engine.getSnapshot().uavs[2].speed > 0.0,
+          "The Relay should start by following its mission route.");
+
+    engine.applyRelayAssignments({{63, 21, Vec2{80.0, 60.0}}});
+    const WorldSnapshot assigned = engine.getSnapshot();
+    check(assigned.uavs[2].relayAssignedUavId == 21 && assigned.uavs[2].target.x == 80.0 &&
+          assigned.uavs[2].plannedPath.empty() && assigned.uavs[2].speed == 0.0,
+          "Assigning a Relay should publish the served UAV and invalidate the old route.");
+    check(assigned.uavs[0].target.x == 140.0 && assigned.uavs[0].commStatus == CommStatus::Disconnected &&
+          assigned.mapRevision == 0, "The assignment should not change the client UAV or the map.");
+    engine.step(0.05);
+    check(relayRequests.size() == 2 && relayRequests.back().x == 80.0,
+          "The next step should request a route to the assigned target.");
+
+    engine.applyRelayAssignments({{63, 21, Vec2{80.0, 60.0}}});
+    engine.step(0.05);
+    check(relayRequests.size() == 2, "A repeated assignment should not request another route.");
+
+    engine.applyRelayAssignments({{63, 42, Vec2{90.0, 60.0}}});
+    check(engine.getSnapshot().uavs[2].relayAssignedUavId == 42,
+          "Replacing the assignment should publish the new served UAV.");
+    engine.applyRelayAssignments({{63, std::nullopt, std::nullopt}});
+    const UAVSnapshot cancelled = engine.getSnapshot().uavs[2];
+    check(!cancelled.relayAssignedUavId && cancelled.target.x == 110.0,
+          "Cancellation should restore the original mission target after reassignment.");
+    engine.step(0.05);
+    check(relayRequests.size() == 3 && relayRequests.back().x == 110.0,
+          "The restored mission target should receive a new route.");
+
+    engine.applyRelayAssignments({{63, 21, Vec2{80.0, 60.0}}});
+    engine.setTarget(63, {120.0, 100.0});
+    engine.applyRelayAssignments({{63, std::nullopt, std::nullopt}});
+    const UAVSnapshot manual = engine.getSnapshot().uavs[2];
+    check(!manual.relayAssignedUavId && manual.target.x == 120.0,
+          "A later cancellation should not undo a manual target that replaced an assignment.");
+
+    engine.applyRelayAssignments({{63, 21, Vec2{80.0, 60.0}}});
+    engine.reset();
+    const UAVSnapshot reset = engine.getSnapshot().uavs[2];
+    check(!reset.relayAssignedUavId && reset.target.x == 140.0, "Reset should restore the scenario mission.");
+}
+
+void testInvalidRelayAssignments() {
+    SimulationEngine engine(makeScenario());
+    const RelayAssignment valid{63, 21, Vec2{80.0, 60.0}};
+    expectException<std::out_of_range>([&] {
+        engine.applyRelayAssignments({valid, {99, 21, Vec2{80.0, 60.0}}});
+    });
+    expectException<std::out_of_range>([&] { engine.applyRelayAssignments({{63, 99, Vec2{80.0, 60.0}}}); });
+    expectException<std::invalid_argument>([&] { engine.applyRelayAssignments({{21, 42, Vec2{80.0, 60.0}}}); });
+    expectException<std::invalid_argument>([&] { engine.applyRelayAssignments({valid, valid}); });
+    expectException<std::invalid_argument>([&] { engine.applyRelayAssignments({{63, 21, std::nullopt}}); });
+    expectException<std::invalid_argument>([&] { engine.applyRelayAssignments({{63, 63, Vec2{80.0, 60.0}}}); });
+    expectException<std::invalid_argument>([&] { engine.applyRelayAssignments({{63, 21, Vec2{300.0, 60.0}}}); });
+    const UAVSnapshot preserved = engine.getSnapshot().uavs[2];
+    check(!preserved.relayAssignedUavId && preserved.target.x == 140.0,
+          "A batch with an invalid entry should not change a Relay target or assignment.");
+}
+
+void testLowBatteryCancelsRelayAssignment() {
+    Scenario scenario = makeScenario();
+    scenario.uavs[2].batteryPct = 20.01;
+    SimulationEngine engine(scenario);
+    const RelayAssignment assignment{63, 21, Vec2{80.0, 60.0}};
+    engine.applyRelayAssignments({assignment});
+    engine.start();
+    engine.step(1.0);
+    const UAVSnapshot returning = engine.getSnapshot().uavs[2];
+    check(!returning.relayAssignedUavId && returning.flightMode == FlightMode::ReturningHome &&
+          returning.target.x == scenario.base.position.x, "Returning home should cancel the Relay assignment.");
+    expectException<std::logic_error>([&] { engine.applyRelayAssignments({assignment}); });
+    engine.applyRelayAssignments({{63, std::nullopt, std::nullopt}});
+    check(engine.getSnapshot().uavs[2].target.x == scenario.base.position.x,
+          "Assignment updates should not override the low-battery return target.");
+}
+
 } // namespace
 
 int main() {
@@ -437,4 +524,7 @@ int main() {
     testAutomaticPathRequests();
     testInvalidPlannerBatch();
     testCommunicationUpdates();
+    testRelayAssignments();
+    testInvalidRelayAssignments();
+    testLowBatteryCancelsRelayAssignment();
 }

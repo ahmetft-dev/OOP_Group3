@@ -2,6 +2,7 @@
 #define TYPES_H
 
 #include <cmath>
+#include <optional>
 #include <vector>
 #include <string>
 
@@ -137,6 +138,7 @@ struct UAVSnapshot {
 
     double maxSpeed = 0.0;
     double commRange = 0.0;
+    std::optional<int> relayAssignedUavId;
 };
 
 // ==================== WORLD SNAPSHOT ====================
