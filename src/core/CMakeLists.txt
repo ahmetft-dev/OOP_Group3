@@ -7,6 +7,7 @@ add_library(aerogrid_core STATIC
     ReconUAV.cpp
     CargoUAV.cpp
     RelayUAV.cpp
+    SimulationEngine.cpp
 )
 
 target_link_libraries(aerogrid_core
