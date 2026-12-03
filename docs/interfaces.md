@@ -284,6 +284,19 @@ an active assignment.
 
 Both fields are empty when an assignment is cancelled.
 
+```cpp
+void SimulationEngine::applyRelayAssignments(
+    const std::vector<RelayAssignment>& assignments
+);
+```
+
+An active assignment temporarily changes the Relay's target. Its next
+snapshot contains `relayAssignedUavId`. Cancellation restores the mission
+target saved before the first assignment. A manual target replaces an active
+assignment. Low-battery return takes priority and clears the assignment.
+The engine rejects invalid batches before changing any Relay. Applying an
+assignment leaves the UAVs' communication states unchanged.
+
 Only the engine applies communication status updates
 and relay assignments to UAV objects.
 
