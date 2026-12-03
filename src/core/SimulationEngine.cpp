@@ -9,8 +9,15 @@
 #include <limits>
 #include <stdexcept>
 #include <unordered_set>
+#include <utility>
 
 namespace {
+
+constexpr double pathEndpointTolerance = 1e-9;
+
+bool samePoint(Vec2 a, Vec2 b) {
+    return a.x == b.x && a.y == b.y;
+}
 
 bool isPositiveFinite(double value) {
     return std::isfinite(value) && value > 0.0;
@@ -169,22 +176,66 @@ void SimulationEngine::step(double dt) {
     }
 
     for (const auto& uav : uavs) {
-        uav->update(dt);
+        uav->updateAlongPath(dt);
     }
     simTimeSec = nextTime;
 }
 
 void SimulationEngine::setTarget(int uavId, Vec2 target) {
+    UAV& uav = findUav(uavId);
+    if (!isOnMap(target, initialScenario.map)) {
+        throw std::invalid_argument("UAV target must be inside the map.");
+    }
+    uav.setTarget(target);
+}
+
+bool SimulationEngine::applyPathResult(int plannedMapRevision, const UAVSnapshot& plannedUav, const PathResult& result) {
+    UAV& uav = findUav(plannedUav.id);
+    if (plannedMapRevision != mapRevision ||
+        !samePoint(plannedUav.position, uav.getPosition()) ||
+        !samePoint(plannedUav.target, uav.getTarget())) {
+        return false;
+    }
+
+    if (!result.success) {
+        if (!result.waypoints.empty() || result.reason.empty()) {
+            throw std::invalid_argument("A failed path must provide a reason and no waypoints.");
+        }
+        uav.clearPlannedPath();
+        return true;
+    }
+
+    const Vec2 target = uav.getTarget();
+    if (!result.reason.empty() || result.waypoints.empty() ||
+        !samePoint(result.waypoints.front(), uav.getPosition()) ||
+        !(result.waypoints.back().distanceTo(target) <= pathEndpointTolerance)) {
+        throw std::invalid_argument("A successful path must include its start and goal.");
+    }
+
+    std::vector<Vec2> remaining(result.waypoints.begin() + 1, result.waypoints.end());
+    if (!remaining.empty()) {
+        remaining.back() = target;
+    } else if (!samePoint(uav.getPosition(), target)) {
+        remaining.push_back(target);
+    }
+    for (const Vec2 waypoint : remaining) {
+        if (!isOnMap(waypoint, initialScenario.map)) {
+            throw std::invalid_argument("Path waypoints must be inside the map.");
+        }
+    }
+
+    uav.setPlannedPath(std::move(remaining));
+    return true;
+}
+
+UAV& SimulationEngine::findUav(int uavId) {
     const auto uav = std::find_if(uavs.begin(), uavs.end(), [uavId](const auto& candidate) {
         return candidate->getId() == uavId;
     });
     if (uav == uavs.end()) {
         throw std::out_of_range("Unknown UAV ID: " + std::to_string(uavId));
     }
-    if (!isOnMap(target, initialScenario.map)) {
-        throw std::invalid_argument("UAV target must be inside the map.");
-    }
-    (*uav)->setTarget(target);
+    return **uav;
 }
 
 void SimulationEngine::addThreat(const ThreatZone& threat) {
@@ -193,6 +244,7 @@ void SimulationEngine::addThreat(const ThreatZone& threat) {
     const int revision = nextMapRevision(mapRevision);
     threats.push_back(threat);
     mapRevision = revision;
+    invalidatePlannedPaths();
 }
 
 void SimulationEngine::addNoFlyZone(const ZoneSpec& zone) {
@@ -201,6 +253,13 @@ void SimulationEngine::addNoFlyZone(const ZoneSpec& zone) {
     const int revision = nextMapRevision(mapRevision);
     noFlyZones.push_back(zone);
     mapRevision = revision;
+    invalidatePlannedPaths();
+}
+
+void SimulationEngine::invalidatePlannedPaths() noexcept {
+    for (const auto& uav : uavs) {
+        uav->clearPlannedPath();
+    }
 }
 
 void SimulationEngine::changeFormation(FormationType newFormation) {

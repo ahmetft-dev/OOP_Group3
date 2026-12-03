@@ -207,6 +207,20 @@ is valid.
 
 The engine must not follow an invalidated old path.
 
+```cpp
+bool SimulationEngine::applyPathResult(
+    int plannedMapRevision,
+    const UAVSnapshot& plannedUav,
+    const PathResult& result
+);
+```
+
+Use the map revision and UAV snapshot taken when requesting the route.
+The engine returns false if the revision, position, or target has changed.
+A current failed result clears the active path. A current successful
+result supplies the remaining waypoints for the engine to follow.
+Changing a target clears that UAV's route. Changing the map clears all routes.
+
 ## 12. Steering Contract
 
 SteeringCommand contains a UAV ID and desired velocity.

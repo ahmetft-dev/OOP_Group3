@@ -155,10 +155,104 @@ void testInvalidInputs() {
     expectException<std::invalid_argument>([&] { SimulationEngine rejected(unknown); });
 }
 
+void testWaypointFollowing() {
+    SimulationEngine engine(makeScenario());
+    engine.setTarget(21, {30.0, 30.0});
+    const WorldSnapshot request = engine.getSnapshot();
+    const PathResult route{true, {{20.0, 20.0}, {23.0, 20.0}, {23.0, 30.0}, {30.0, 30.0}}, {}};
+    check(engine.applyPathResult(request.mapRevision, request.uavs[0], route), "The current route should apply.");
+    check(engine.getSnapshot().uavs[0].plannedPath.size() == 3,
+          "The starting point should be omitted from the remaining waypoints.");
+
+    engine.start();
+    engine.step(0.25);
+    const UAVSnapshot moving = engine.getSnapshot().uavs[0];
+    check(near(moving.position.x, 23.0) && near(moving.position.y, 23.0) && near(moving.speed, 24.0),
+          "A single step should use its remaining time after reaching an intermediate waypoint.");
+    check(moving.plannedPath.size() == 2 && moving.flightMode == FlightMode::FollowingRoute,
+          "The snapshot should include only the two remaining waypoints.");
+    check(!engine.applyPathResult(request.mapRevision, request.uavs[0], route),
+          "A route planned from a position the UAV has already left should be rejected.");
+
+    engine.pause();
+    engine.step(1.0);
+    check(near(engine.getSnapshot().uavs[0].position.y, 23.0), "Pausing should freeze route progress.");
+
+    engine.start();
+    engine.step(2.0);
+    const UAVSnapshot arrived = engine.getSnapshot().uavs[0];
+    check(near(arrived.position.x, 30.0) && near(arrived.position.y, 30.0) && arrived.speed == 0.0 &&
+          arrived.plannedPath.empty() && arrived.flightMode == FlightMode::Completed,
+          "The UAV should stop at the goal and mark the route complete.");
+    check(near(arrived.batteryPct, 89.9375), "Traversing several waypoints should charge for one simulation step.");
+
+    const WorldSnapshot alreadyAtGoal = engine.getSnapshot();
+    check(engine.applyPathResult(alreadyAtGoal.mapRevision, alreadyAtGoal.uavs[0], {true, {{30.0, 30.0}}, {}}) &&
+          engine.getSnapshot().uavs[0].flightMode == FlightMode::Completed,
+          "A one-point path should complete immediately when the UAV is already at the goal.");
+}
+
+void testRouteInvalidation() {
+    SimulationEngine engine(makeScenario());
+    engine.setTarget(21, {60.0, 20.0});
+    WorldSnapshot request = engine.getSnapshot();
+    const PathResult firstRoute{true, {{20.0, 20.0}, {60.0, 20.0}}, {}};
+    check(engine.applyPathResult(request.mapRevision, request.uavs[0], firstRoute), "The first route should apply.");
+
+    const PathResult malformed{true, {{20.0, 20.0}, {300.0, 20.0}, {60.0, 20.0}}, {}};
+    expectException<std::invalid_argument>([&] { engine.applyPathResult(request.mapRevision, request.uavs[0], malformed); });
+    check(engine.getSnapshot().uavs[0].plannedPath.size() == 1,
+          "An out-of-bounds route should be rejected before replacing the current route.");
+
+    engine.start();
+    engine.step(0.25);
+    request = engine.getSnapshot();
+    const double stoppedX = request.uavs[0].position.x;
+    engine.setTarget(21, {65.0, 20.0});
+    check(!engine.applyPathResult(request.mapRevision, request.uavs[0], {false, {}, "No path"}),
+          "A late failure for the previous target should be ignored.");
+    engine.step(0.25);
+    check(engine.getSnapshot().uavs[0].position.x == stoppedX && engine.getSnapshot().uavs[0].speed == 0.0,
+          "Changing the target should stop motion along the old route.");
+
+    request = engine.getSnapshot();
+    const PathResult replacement{true, {request.uavs[0].position, request.uavs[0].target}, {}};
+    check(engine.applyPathResult(request.mapRevision, request.uavs[0], replacement), "A replacement route should apply.");
+    check(engine.applyPathResult(request.mapRevision, request.uavs[0], {false, {}, "No path"}) &&
+          engine.getSnapshot().uavs[0].plannedPath.empty(), "A current path failure should clear the route.");
+
+    check(engine.applyPathResult(request.mapRevision, request.uavs[0], replacement), "The current route should reapply.");
+    engine.addNoFlyZone({"new-zone", ZoneShape::Circle, {55.0, 20.0}, 0.0, 0.0, 4.0});
+    check(!engine.applyPathResult(request.mapRevision, request.uavs[0], replacement),
+          "Navigation results from the previous map revision should no longer apply.");
+    engine.step(0.25);
+    const UAVSnapshot stopped = engine.getSnapshot().uavs[0];
+    check(stopped.position.x == stoppedX && stopped.speed == 0.0 && stopped.plannedPath.empty(),
+          "A map change should stop motion along the invalidated route.");
+}
+
+void testBatteryLimitOnPath() {
+    Scenario scenario = makeScenario();
+    scenario.uavs[0].batteryPct = 0.005;
+    scenario.uavs[0].target = {60.0, 20.0};
+    SimulationEngine engine(scenario);
+    const WorldSnapshot request = engine.getSnapshot();
+    const PathResult route{true, {{20.0, 20.0}, {60.0, 20.0}}, {}};
+    check(engine.applyPathResult(request.mapRevision, request.uavs[0], route), "The battery-limited route should apply.");
+    engine.start();
+    engine.step(1.0);
+    const UAVSnapshot stopped = engine.getSnapshot().uavs[0];
+    check(near(stopped.position.x, 24.32) && stopped.batteryPct == 0.0 && stopped.speed == 0.0 &&
+          stopped.flightMode == FlightMode::Emergency, "A depleted UAV should stop partway along its route.");
+}
+
 } // namespace
 
 int main() {
     testRunLoop();
     testCommandsAndReset();
     testInvalidInputs();
+    testWaypointFollowing();
+    testRouteInvalidation();
+    testBatteryLimitOnPath();
 }
