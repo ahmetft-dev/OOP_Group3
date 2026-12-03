@@ -1,0 +1,10 @@
+add_library(aerogrid_core STATIC
+    SimEntity.cpp
+    Battery.cpp
+    GpsSensor.cpp
+    CommTransceiver.cpp
+)
+
+target_link_libraries(aerogrid_core
+    PUBLIC aerogrid_types
+)
