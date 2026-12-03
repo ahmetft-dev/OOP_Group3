@@ -221,6 +221,17 @@ A current failed result clears the active path. A current successful
 result supplies the remaining waypoints for the engine to follow.
 Changing a target clears that UAV's route. Changing the map clears all routes.
 
+Core can receive a route provider through the optional
+`SimulationEngine(const Scenario&, PathPlanner)` constructor. The provider
+takes `const WorldSnapshot&` and `const UAVSnapshot&` and returns `PathResult`.
+It only reads the supplied snapshots and does not call back into the engine.
+
+The first running step requests the initial routes. A changed target requests
+one route, a map revision requests all routes, and reset schedules the initial
+routes again. Each batch uses the same snapshot before movement. A result
+with no route is only retried after a new request. The scenario-only
+constructor still accepts externally planned routes via `applyPathResult`.
+
 ## 12. Steering Contract
 
 SteeringCommand contains a UAV ID and desired velocity.

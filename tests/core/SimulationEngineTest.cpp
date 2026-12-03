@@ -246,6 +246,74 @@ void testBatteryLimitOnPath() {
           stopped.flightMode == FlightMode::Emergency, "A depleted UAV should stop partway along its route.");
 }
 
+void testAutomaticPathRequests() {
+    std::vector<int> requestedIds;
+    std::vector<int> revisions;
+    std::vector<double> times;
+    SimulationEngine engine(makeScenario(), [&](const WorldSnapshot& world, const UAVSnapshot& request) {
+        requestedIds.push_back(request.id);
+        revisions.push_back(world.mapRevision);
+        times.push_back(world.simTimeSec);
+        if (request.id == 63) {
+            return PathResult{false, {}, "No route in test scenario"};
+        }
+        return PathResult{true, {request.position, request.target}, {}};
+    });
+
+    engine.step(0.05);
+    check(requestedIds.empty(), "A paused engine should not request routes.");
+    engine.start();
+    engine.step(0.05);
+    check(requestedIds == std::vector<int>{21, 42, 63} && times == std::vector<double>{0.0, 0.0, 0.0},
+          "All initial requests should share the state before the first update.");
+    const WorldSnapshot moving = engine.getSnapshot();
+    check(moving.uavs[0].position.x > 20.0 && moving.uavs[2].position.x == 40.0,
+          "The engine should follow a returned route and keep a UAV without a route stopped.");
+
+    engine.setTarget(21, moving.uavs[0].target);
+    engine.changeFormation(FormationType::Circle);
+    engine.step(0.05);
+    check(requestedIds.size() == 3, "A routine update, unchanged target, or formation change should not request paths.");
+    engine.setTarget(42, {90.0, 35.0});
+    engine.step(0.05);
+    check(requestedIds.size() == 4 && requestedIds.back() == 42 && revisions.back() == 0,
+          "A new target should request only the affected UAV's path.");
+
+    engine.addNoFlyZone({"new-zone", ZoneShape::Circle, {250.0, 20.0}, 0.0, 0.0, 5.0});
+    engine.step(0.05);
+    check(requestedIds.size() == 7 && requestedIds.back() == 63 &&
+          revisions[4] == 1 && revisions[5] == 1 && revisions[6] == 1,
+          "A map edit should request routes for all UAVs using the same new revision.");
+
+    engine.reset();
+    engine.start();
+    engine.step(0.05);
+    check(requestedIds.size() == 10 && revisions.back() == 0 && times.back() == 0.0,
+          "Reset should request the initial routes on the original map.");
+}
+
+void testInvalidPlannerBatch() {
+    bool failBatch = true;
+    int calls = 0;
+    SimulationEngine engine(makeScenario(), [&](const WorldSnapshot&, const UAVSnapshot& request) {
+        ++calls;
+        if (failBatch && request.id == 42) {
+            return PathResult{true, {}, {}};
+        }
+        return PathResult{true, {request.position, request.target}, {}};
+    });
+    engine.start();
+    expectException<std::invalid_argument>([&] { engine.step(0.05); });
+    WorldSnapshot unchanged = engine.getSnapshot();
+    check(calls == 2 && unchanged.simTimeSec == 0.0 && unchanged.uavs[0].plannedPath.empty(),
+          "A malformed result should leave earlier paths and simulation time untouched.");
+
+    failBatch = false;
+    engine.step(0.05);
+    check(calls == 5 && engine.getSnapshot().uavs[0].position.x > 20.0,
+          "A corrected provider should receive all pending requests on the next step.");
+}
+
 } // namespace
 
 int main() {
@@ -255,4 +323,6 @@ int main() {
     testWaypointFollowing();
     testRouteInvalidation();
     testBatteryLimitOnPath();
+    testAutomaticPathRequests();
+    testInvalidPlannerBatch();
 }
