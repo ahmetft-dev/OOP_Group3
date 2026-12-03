@@ -7,15 +7,19 @@
 #include "core/SimEntity.h"
 
 #include <cstddef>
+#include <functional>
 
 struct UAVSpec;
 
 class UAV : public SimEntity {
 public:
+    using MovementCheck = std::function<bool(Vec2, Vec2)>;
+
     virtual UAVType getType() const noexcept = 0;
 
     void update(double dt) override;
-    void updateAlongPath(double dt);
+    void updateAlongPath(double dt, const MovementCheck& allowsMovement = {});
+    void updateWithSteering(double dt, Vec2 desiredVelocity, bool avoidanceActive, const MovementCheck& allowsMovement);
     UAVSnapshot getSnapshot() const;
     Vec2 getGpsPosition() const;
     Vec2 getTarget() const noexcept;
@@ -34,6 +38,7 @@ protected:
     void consumeEnergyWh(double amount);
 
 private:
+    Vec2 limitVelocity(Vec2 desiredVelocity) const;
     double poweredTime(double dt) const noexcept;
     void consumeEnergyForStep(double dt);
 

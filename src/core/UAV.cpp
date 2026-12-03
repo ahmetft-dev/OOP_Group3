@@ -50,12 +50,16 @@ void UAV::update(double dt) {
     consumeEnergyForStep(dt);
 }
 
-void UAV::updateAlongPath(double dt) {
+void UAV::updateAlongPath(double dt, const MovementCheck& allowsMovement) {
+    validateTimeStep(dt);
+    if (flightMode == FlightMode::Evading) {
+        flightMode = plannedPath.empty() ? FlightMode::Idle : FlightMode::FollowingRoute;
+    }
     if (plannedPath.empty()) {
+        velocity = {};
         update(dt);
         return;
     }
-    validateTimeStep(dt);
 
     Vec2 position = getPosition();
     Vec2 pathVelocity;
@@ -77,15 +81,20 @@ void UAV::updateAlongPath(double dt) {
 
         const double timeToWaypoint = distance / maxSpeed;
         const Vec2 direction{offset.x / distance, offset.y / distance};
+        const bool reachesWaypoint = timeToWaypoint <= remainingTime;
+        const Vec2 nextPosition = reachesWaypoint ? waypoint :
+            position + offset * std::min(1.0, (maxSpeed * remainingTime) / distance);
+        if (allowsMovement && !allowsMovement(position, nextPosition)) {
+            pathVelocity = {};
+            break;
+        }
+
+        position = nextPosition;
         pathVelocity = direction * (maxSpeed / std::max(1.0, direction.length()));
-        if (timeToWaypoint <= remainingTime) {
-            position = waypoint;
+        if (reachesWaypoint) {
             remainingTime -= timeToWaypoint;
             ++reached;
         } else {
-            // Interpolate along the current segment and bound round-off at the endpoint.
-            const double fraction = std::min(1.0, (maxSpeed * remainingTime) / distance);
-            position += offset * fraction;
             break;
         }
     }
@@ -107,6 +116,54 @@ void UAV::updateAlongPath(double dt) {
     if (returnedHome) {
         flightMode = FlightMode::Completed;
     }
+}
+
+void UAV::updateWithSteering(double dt, Vec2 desiredVelocity, bool avoidanceActive, const MovementCheck& allowsMovement) {
+    validateTimeStep(dt);
+    const Vec2 requested = limitVelocity(desiredVelocity);
+    if (battery.isEmpty()) {
+        consumeEnergyForStep(dt);
+        return;
+    }
+
+    const Vec2 start = getPosition();
+    const double travelTime = poweredTime(dt);
+    Vec2 end = start + requested * travelTime;
+    const double speed = requested.length();
+    if (!avoidanceActive && nextWaypoint < plannedPath.size() && speed > 0.0) {
+        const Vec2 waypoint = plannedPath[nextWaypoint];
+        const double timeToWaypoint = start.distanceTo(waypoint) / speed;
+        if (timeToWaypoint <= travelTime &&
+            (start + requested * timeToWaypoint).distanceTo(waypoint) <= 1e-9) {
+            end = waypoint;
+        }
+    }
+
+    if (allowsMovement(start, end)) {
+        gps.update(end);
+        setPosition(end);
+        if (start.x != end.x || start.y != end.y) {
+            velocity = requested;
+            headingRad = std::atan2(velocity.y, velocity.x);
+        } else {
+            velocity = {};
+        }
+    } else {
+        velocity = {};
+    }
+
+    while (nextWaypoint < plannedPath.size() && getPosition().distanceTo(plannedPath[nextWaypoint]) == 0.0) {
+        ++nextWaypoint;
+    }
+    if (!plannedPath.empty() && nextWaypoint == plannedPath.size()) {
+        clearPlannedPath();
+        flightMode = FlightMode::Completed;
+    } else if (avoidanceActive) {
+        flightMode = FlightMode::Evading;
+    } else {
+        flightMode = plannedPath.empty() ? FlightMode::Idle : FlightMode::FollowingRoute;
+    }
+    consumeEnergyForStep(dt);
 }
 
 UAVSnapshot UAV::getSnapshot() const {
@@ -143,20 +200,24 @@ bool UAV::needsBatteryReturn() const {
     return !battery.isEmpty() && battery.isLow();
 }
 
-void UAV::setVelocity(Vec2 newVelocity) {
-    const double speed = newVelocity.length();
+Vec2 UAV::limitVelocity(Vec2 desiredVelocity) const {
+    const double speed = desiredVelocity.length();
     if (!std::isfinite(speed)) {
         throw std::invalid_argument("UAV velocity must have a finite magnitude.");
     }
+    if (speed > maxSpeed) {
+        const Vec2 direction{desiredVelocity.x / speed, desiredVelocity.y / speed};
+        return direction * (maxSpeed / std::max(1.0, direction.length()));
+    }
+    return desiredVelocity;
+}
+
+void UAV::setVelocity(Vec2 newVelocity) {
+    const Vec2 limited = limitVelocity(newVelocity);
     if (battery.isEmpty()) {
         return;
     }
-
-    velocity = newVelocity;
-    if (speed > maxSpeed) {
-        const Vec2 direction{newVelocity.x / speed, newVelocity.y / speed};
-        velocity = direction * maxSpeed;
-    }
+    velocity = limited;
     if (velocity.x != 0.0 || velocity.y != 0.0) {
         headingRad = std::atan2(velocity.y, velocity.x);
     }

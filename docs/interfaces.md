@@ -258,6 +258,22 @@ updates.
 
 The engine applies movement constraints.
 
+```cpp
+void SimulationEngine::step(
+    double dt,
+    const std::vector<SteeringCommand>& steeringCommands
+);
+```
+
+Commands are validated as a batch before the running step. Each applies for
+one step to the specified UAV. UAVs without a command follow their planned
+paths. A command can temporarily set Evading without changing the target or
+communication status. Return-to-home, emergency, and completed flights keep
+their existing behavior.
+
+Core enforces maximum speed and checks each movement segment against the map
+boundary, obstacles and no-fly zones. A rejected segment stops movement.
+
 Steering calculations should use a consistent world
 snapshot for all UAVs in a simulation step.
 

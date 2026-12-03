@@ -23,6 +23,7 @@ public:
     void reset();
     bool isRunning() const noexcept;
     void step(double dt);
+    void step(double dt, const std::vector<SteeringCommand>& steeringCommands);
 
     void setTarget(int uavId, Vec2 target);
     // A result applies only to the map revision, position, and target used to plan it.
@@ -56,6 +57,7 @@ private:
     void planPendingPaths();
     static void installPath(RuntimeUav& aircraft, std::optional<std::vector<Vec2>> path);
     void invalidatePlannedPaths() noexcept;
+    bool allowsMovement(Vec2 from, Vec2 to) const;
     void validateNewZoneId(const std::string& id) const;
 
     Scenario initialScenario;

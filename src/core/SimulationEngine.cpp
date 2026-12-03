@@ -8,6 +8,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
@@ -27,6 +28,33 @@ bool isOnMap(Vec2 point, const MapSpec& map) {
     // The upper bounds match the half-open navigation grid.
     return point.x >= 0.0 && point.x < map.width &&
            point.y >= 0.0 && point.y < map.height;
+}
+
+bool intersectsZone(Vec2 from, Vec2 to, const ZoneSpec& zone) {
+    const Vec2 delta = to - from;
+    if (zone.shape == ZoneShape::Circle) {
+        const double length = delta.length();
+        const Vec2 direction{delta.x / length, delta.y / length};
+        const Vec2 toCenter = zone.position - from;
+        const double projection = toCenter.x * direction.x + toCenter.y * direction.y;
+        const Vec2 closest = from + direction * std::clamp(projection, 0.0, length);
+        return closest.distanceTo(zone.position) <= zone.radius;
+    }
+
+    double enter = 0.0;
+    double leave = 1.0;
+    const auto overlapsAxis = [&enter, &leave](double start, double movement, double low, double high) {
+        if (movement == 0.0) {
+            return start >= low && start <= high;
+        }
+        const double first = (low - start) / movement;
+        const double second = (high - start) / movement;
+        enter = std::max(enter, std::min(first, second));
+        leave = std::min(leave, std::max(first, second));
+        return enter <= leave;
+    };
+    return overlapsAxis(from.x, delta.x, zone.position.x, zone.position.x + zone.width) &&
+           overlapsAxis(from.y, delta.y, zone.position.y, zone.position.y + zone.height);
 }
 
 void validateFormation(FormationType formation) {
@@ -197,6 +225,10 @@ bool SimulationEngine::isRunning() const noexcept {
 }
 
 void SimulationEngine::step(double dt) {
+    step(dt, {});
+}
+
+void SimulationEngine::step(double dt, const std::vector<SteeringCommand>& steeringCommands) {
     if (!isPositiveFinite(dt)) {
         throw std::invalid_argument("Simulation time step must be finite and positive.");
     }
@@ -209,10 +241,30 @@ void SimulationEngine::step(double dt) {
         throw std::overflow_error("Simulation time limit reached.");
     }
 
+    std::unordered_map<int, const SteeringCommand*> commandsById;
+    commandsById.reserve(steeringCommands.size());
+    for (const SteeringCommand& command : steeringCommands) {
+        findUav(command.uavId);
+        if (!std::isfinite(command.desiredVelocity.length())) {
+            throw std::invalid_argument("Steering velocity must have a finite magnitude.");
+        }
+        if (!commandsById.emplace(command.uavId, &command).second) {
+            throw std::invalid_argument("Duplicate steering command for UAV ID: " + std::to_string(command.uavId));
+        }
+    }
+
+    const UAV::MovementCheck movementCheck = [this](Vec2 from, Vec2 to) { return allowsMovement(from, to); };
     planPendingPaths();
     for (auto& aircraft : uavs) {
         if (!hasReturnedHome(aircraft)) {
-            aircraft.uav->updateAlongPath(dt);
+            UAV& uav = *aircraft.uav;
+            const auto command = commandsById.find(uav.getId());
+            if (command != commandsById.end() && !aircraft.batteryReturnOrdered &&
+                uav.getFlightMode() != FlightMode::Emergency && uav.getFlightMode() != FlightMode::Completed) {
+                uav.updateWithSteering(dt, command->second->desiredVelocity, command->second->avoidanceActive, movementCheck);
+            } else {
+                uav.updateAlongPath(dt, movementCheck);
+            }
         }
         if (shouldReturnHome(aircraft)) {
             beginReturnHome(aircraft);
@@ -223,6 +275,18 @@ void SimulationEngine::step(double dt) {
         }
     }
     simTimeSec = nextTime;
+}
+
+bool SimulationEngine::allowsMovement(Vec2 from, Vec2 to) const {
+    if (!isOnMap(to, initialScenario.map) || !std::isfinite(from.distanceTo(to))) {
+        return false;
+    }
+    if (samePoint(from, to)) {
+        return true;
+    }
+    const auto intersects = [from, to](const ZoneSpec& zone) { return intersectsZone(from, to, zone); };
+    return std::none_of(initialScenario.obstacles.begin(), initialScenario.obstacles.end(), intersects) &&
+           std::none_of(noFlyZones.begin(), noFlyZones.end(), intersects);
 }
 
 void SimulationEngine::setTarget(int uavId, Vec2 target) {
