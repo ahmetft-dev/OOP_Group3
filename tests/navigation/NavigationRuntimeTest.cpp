@@ -167,11 +167,89 @@ void testCollisionAvoidance() {
           "Runtime applies collision avoidance");
 }
 
+
+void testExternalCommands() {
+    Scenario scenario;
+    scenario.map = {300.0, 200.0, 10.0};
+    scenario.base.position = {10.0, 10.0};
+
+    scenario.uavs.push_back(
+        makeUav(1, UAVType::Recon, {20.0, 40.0}, {160.0, 40.0})
+    );
+
+    NavigationRuntime runtime(scenario);
+
+    runtime.start();
+    runtime.step(0.05);
+
+    check(!runtime.getSnapshot().uavs[0].plannedPath.empty(),
+          "Initial route exists");
+
+    runtime.setTarget(1, {180.0, 80.0});
+
+    auto snapshot = runtime.getSnapshot();
+
+    check(snapshot.uavs[0].target.distanceTo({180.0, 80.0}) < 1e-9,
+          "GUI target command applied");
+
+    check(snapshot.uavs[0].plannedPath.empty(),
+          "Previous route invalidated");
+
+    runtime.step(0.05);
+
+    check(!runtime.getSnapshot().uavs[0].plannedPath.empty(),
+          "New target receives a route");
+
+    ThreatZone threat;
+    threat.id = "radar-test";
+    threat.center = {80.0, 60.0};
+    threat.radius = 20.0;
+    threat.cost = 2.0;
+
+    runtime.addThreat(threat);
+
+    snapshot = runtime.getSnapshot();
+
+    check(snapshot.mapRevision == 1,
+          "Threat increases map revision");
+
+    check(snapshot.threats.size() == 1,
+          "Threat stored in snapshot");
+
+    runtime.step(0.05);
+
+    check(!runtime.getSnapshot().uavs[0].plannedPath.empty(),
+          "Route available after threat update");
+
+    runtime.changeFormation(FormationType::V);
+
+    check(runtime.getSnapshot().formation == FormationType::V,
+          "Formation command applied");
+
+    runtime.reset();
+
+    snapshot = runtime.getSnapshot();
+
+    check(snapshot.mapRevision == 0,
+          "Reset restores map revision");
+
+    check(snapshot.threats.empty(),
+          "Reset removes added threat");
+
+    check(snapshot.formation == FormationType::None,
+          "Reset restores formation");
+
+    check(snapshot.uavs[0].target.distanceTo({160.0, 40.0}) < 1e-9,
+          "Reset restores original target");
+}
+
+
 int main() {
     try {
         testLifecycleAndReplanning();
         testRelayLifecycle();
         testCollisionAvoidance();
+        testExternalCommands();
 
         std::cout << "NavigationRuntime tests passed\n";
         return 0;
