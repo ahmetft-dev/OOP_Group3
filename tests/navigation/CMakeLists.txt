@@ -51,3 +51,22 @@ add_test(
     NAME NavigationCoreIntegrationTest
     COMMAND navigation_core_integration_test
 )
+
+add_executable(navigation_runtime_test
+    NavigationRuntimeTest.cpp
+)
+
+target_link_libraries(navigation_runtime_test
+    PRIVATE aerogrid_navigation_runtime
+)
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(navigation_runtime_test PRIVATE
+        -Wall -Wextra -Wpedantic -Werror
+    )
+endif()
+
+add_test(
+    NAME NavigationRuntimeTest
+    COMMAND navigation_runtime_test
+)

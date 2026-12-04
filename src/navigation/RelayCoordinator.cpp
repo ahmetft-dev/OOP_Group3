@@ -82,8 +82,7 @@ std::vector<RelayAssignment> RelayCoordinator::assignTargets(const WorldSnapshot
             }
 
             if (relay.flightMode == FlightMode::ReturningHome ||
-                relay.flightMode == FlightMode::Emergency ||
-                relay.flightMode == FlightMode::Completed) {
+                relay.flightMode == FlightMode::Emergency ) {
                 continue;
             }
 

@@ -1,0 +1,182 @@
+#include "navigation/NavigationRuntime.h"
+
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+
+void check(bool condition, const char* message) {
+    if (!condition) {
+        throw std::runtime_error(message);
+    }
+}
+
+UAVSpec makeUav(int id, UAVType type, Vec2 position, Vec2 target, double range = 80.0) {
+    UAVSpec uav;
+    uav.id = id;
+    uav.type = type;
+    uav.position = position;
+    uav.target = target;
+    uav.maxSpeed = 20.0;
+    uav.commRange = range;
+    uav.batteryPct = 100.0;
+    return uav;
+}
+
+void testLifecycleAndReplanning() {
+    Scenario scenario;
+    scenario.map = {300.0, 200.0, 10.0};
+    scenario.base.position = {10.0, 10.0};
+    scenario.uavs.push_back(
+        makeUav(1, UAVType::Recon, {20.0, 40.0}, {160.0, 40.0})
+    );
+
+    NavigationRuntime runtime(scenario);
+
+    check(!runtime.isRunning(), "Runtime initially paused");
+
+    runtime.start();
+    runtime.step(0.05);
+
+    const auto moving = runtime.getSnapshot();
+
+    check(moving.simTimeSec > 0.0, "Simulation advances");
+    check(!moving.uavs[0].plannedPath.empty(), "A* route installed");
+    check(moving.uavs[0].position.distanceTo(scenario.uavs[0].position) > 0.0,
+          "UAV moves along path");
+
+    ZoneSpec zone;
+    zone.id = "test-zone";
+    zone.shape = ZoneShape::Rectangle;
+    zone.position = {70.0, 30.0};
+    zone.width = 20.0;
+    zone.height = 30.0;
+
+    runtime.addNoFlyZone(zone);
+    runtime.step(0.05);
+
+    const auto changed = runtime.getSnapshot();
+
+    check(changed.mapRevision == 1, "Map revision increased");
+    check(changed.noFlyZones.size() == 1, "New no-fly zone applied");
+    check(!changed.uavs[0].plannedPath.empty(), "Route replanned");
+
+    runtime.pause();
+
+    const double pausedTime = runtime.getSnapshot().simTimeSec;
+    runtime.step(0.05);
+
+    check(runtime.getSnapshot().simTimeSec == pausedTime,
+          "Paused simulation does not advance");
+
+    bool rejected = false;
+
+    try {
+        runtime.step(-0.05);
+    } catch (const std::invalid_argument&) {
+        rejected = true;
+    }
+
+    check(rejected, "Invalid time step rejected");
+
+    runtime.reset();
+
+    const auto reset = runtime.getSnapshot();
+
+    check(!runtime.isRunning(), "Reset pauses simulation");
+    check(reset.simTimeSec == 0.0, "Reset clears time");
+    check(reset.mapRevision == 0, "Reset clears map revision");
+    check(reset.noFlyZones.empty(), "Reset removes added zone");
+    check(reset.uavs[0].position.distanceTo(scenario.uavs[0].position) < 1e-9,
+          "Reset restores UAV position");
+
+    runtime.start();
+    runtime.step(0.05);
+
+    check(!runtime.getSnapshot().uavs[0].plannedPath.empty(),
+          "Route planning works after reset");
+}
+
+void testRelayLifecycle() {
+    Scenario scenario;
+    scenario.map = {300.0, 150.0, 10.0};
+    scenario.base.position = {10.0, 60.0};
+    scenario.base.commRange = 75.0;
+
+    scenario.uavs = {
+        makeUav(1, UAVType::Relay, {50.0, 60.0}, {50.0, 60.0}, 85.0),
+        makeUav(2, UAVType::Recon, {150.0, 60.0}, {150.0, 60.0}, 85.0),
+        makeUav(3, UAVType::Cargo, {25.0, 60.0}, {25.0, 60.0}, 40.0)
+    };
+
+    NavigationRuntime runtime(scenario);
+    runtime.start();
+    runtime.step(0.05);
+
+    auto snapshot = runtime.getSnapshot();
+
+    check(snapshot.uavs[0].relayAssignedUavId.has_value(),
+          "Relay automatically assigned");
+    check(*snapshot.uavs[0].relayAssignedUavId == 2,
+          "Correct disconnected UAV assigned");
+
+    bool connected = false;
+
+    for (int tick = 0; tick < 400; ++tick) {
+        runtime.step(0.05);
+        snapshot = runtime.getSnapshot();
+
+        if (snapshot.uavs[1].commStatus == CommStatus::Relayed) {
+            connected = true;
+            break;
+        }
+    }
+
+    check(connected, "Relay restores communication");
+    check(snapshot.uavs[0].relayAssignedUavId == 2,
+          "Relay keeps assignment while needed");
+
+    runtime.reset();
+
+    snapshot = runtime.getSnapshot();
+
+    check(!snapshot.uavs[0].relayAssignedUavId.has_value(),
+          "Reset clears relay assignment");
+    check(snapshot.uavs[1].commStatus == CommStatus::Disconnected,
+          "Reset clears communication status");
+}
+
+void testCollisionAvoidance() {
+    Scenario scenario;
+    scenario.map = {300.0, 200.0, 10.0};
+    scenario.base.position = {10.0, 10.0};
+
+    scenario.uavs = {
+        makeUav(1, UAVType::Recon, {20.0, 60.0}, {170.0, 60.0}),
+        makeUav(2, UAVType::Cargo, {35.0, 60.0}, {35.0, 60.0})
+    };
+
+    NavigationRuntime runtime(scenario);
+    runtime.start();
+
+    runtime.step(0.05);
+    runtime.step(0.05);
+
+    const auto snapshot = runtime.getSnapshot();
+
+    check(snapshot.uavs[0].flightMode == FlightMode::Evading,
+          "Runtime applies collision avoidance");
+}
+
+int main() {
+    try {
+        testLifecycleAndReplanning();
+        testRelayLifecycle();
+        testCollisionAvoidance();
+
+        std::cout << "NavigationRuntime tests passed\n";
+        return 0;
+    } catch (const std::exception& ex) {
+        std::cerr << "NavigationRuntime test failed: " << ex.what() << '\n';
+        return 1;
+    }
+}

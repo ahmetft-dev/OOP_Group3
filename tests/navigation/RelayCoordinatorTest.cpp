@@ -103,6 +103,9 @@ int main() {
 
         check(rejected, "Invalid battery threshold rejected");
 
+        world.uavs[0].flightMode = FlightMode::Completed;
+        check(coordinator.assignTargets(world).size() == 1, "Completed relay can receive new assignment");
+
         std::cout << "RelayCoordinator tests passed\n";
         return 0;
 
