@@ -1,6 +1,6 @@
 # AeroGrid - Interface Contract
 
-Version: 1.0
+Version: 1.1
 Language: C++17
 Architecture: Modular C++ / Qt / Python JSON
 
@@ -207,6 +207,44 @@ is valid.
 
 The engine must not follow an invalidated old path.
 
+```cpp
+bool SimulationEngine::applyPathResult(
+    int plannedMapRevision,
+    const UAVSnapshot& plannedUav,
+    const PathResult& result
+);
+```
+
+Use the map revision and UAV snapshot taken when requesting the route.
+The engine returns false if the revision, position, or target has changed.
+A current failed result clears the active path. A current successful
+result supplies the remaining waypoints for the engine to follow.
+Changing a target clears that UAV's route. Changing the map clears all routes.
+
+Core can receive a route provider through the optional
+`SimulationEngine(const Scenario&, PathPlanner)` constructor. The provider
+takes `const WorldSnapshot&` and `const UAVSnapshot&` and returns `PathResult`.
+It only reads the supplied snapshots and does not call back into the engine.
+
+The first running step requests the initial routes. A changed target requests
+one route, a map revision requests all routes, and reset schedules the initial
+routes again. Each batch uses the same snapshot before movement. A result
+with no route is only retried after a new request. The scenario-only
+constructor still accepts externally planned routes via `applyPathResult`.
+
+### Low-battery return
+
+At the start and end of each running step, Core checks the Battery reserve
+threshold (20 percent). A UAV with remaining charge at or below the threshold
+cancels its mission route and sets its target to the scenario base. Its mode
+is ReturningHome while it waits for a route and while it follows that route.
+
+If no valid route to the base is available, the UAV stays in place. A depleted
+battery sets Emergency before arrival. At the base the return completes and
+the UAV stops consuming power. Reset restores the scenario and clears the
+return order. Mission targets cannot override a return order, including after
+arrival at the base.
+
 ## 12. Steering Contract
 
 SteeringCommand contains a UAV ID and desired velocity.
@@ -220,12 +258,39 @@ updates.
 
 The engine applies movement constraints.
 
+```cpp
+void SimulationEngine::step(
+    double dt,
+    const std::vector<SteeringCommand>& steeringCommands
+);
+```
+
+Commands are validated as a batch before the running step. Each applies for
+one step to the specified UAV. UAVs without a command follow their planned
+paths. A command can temporarily set Evading without changing the target or
+communication status. Return-to-home, emergency, and completed flights keep
+their existing behavior.
+
+Core enforces maximum speed and checks each movement segment against the map
+boundary, obstacles and no-fly zones. A rejected segment stops movement.
+
 Steering calculations should use a consistent world
 snapshot for all UAVs in a simulation step.
 
 ## 13. Communication Contract
 
 CommStatusUpdate contains a UAV ID and CommStatus.
+
+```cpp
+void SimulationEngine::applyCommStatusUpdates(
+    const std::vector<CommStatusUpdate>& updates
+);
+```
+
+The engine validates the full batch before applying it. Unknown or repeated
+UAV IDs and invalid communication states are rejected. The updates appear in
+the next snapshot without changing flight mode. UAVs omitted from the batch
+keep their communication state. Reset restores Disconnected for every UAV.
 
 RelayAssignment contains the relay UAV ID and the
 optional assignment target and assigned UAV ID.
@@ -234,6 +299,19 @@ Both optional assignment fields must be present for
 an active assignment.
 
 Both fields are empty when an assignment is cancelled.
+
+```cpp
+void SimulationEngine::applyRelayAssignments(
+    const std::vector<RelayAssignment>& assignments
+);
+```
+
+An active assignment temporarily changes the Relay's target. Its next
+snapshot contains `relayAssignedUavId`. Cancellation restores the mission
+target saved before the first assignment. A manual target replaces an active
+assignment. Low-battery return takes priority and clears the assignment.
+The engine rejects invalid batches before changing any Relay. Applying an
+assignment leaves the UAVs' communication states unchanged.
 
 Only the engine applies communication status updates
 and relay assignments to UAV objects.
@@ -304,3 +382,71 @@ All changes must be built and tested before merging.
 
 Pull Requests are used to integrate tested code
 into the main branch.
+
+## 19. Modular CMake Architecture
+
+The project lead maintains the root CMakeLists.txt.
+Each member maintains the CMake files of their own modules.
+
+### Module Targets and Ownership
+
+| Module | Target | Source CMake file | Owner |
+| --- | --- | --- | --- |
+| Shared headers | aerogrid_types | CMakeLists.txt | Member 1 |
+| Core and SimulationEngine | aerogrid_core | src/core/CMakeLists.txt | Member 1 |
+| Navigation | aerogrid_navigation | src/navigation/CMakeLists.txt | Member 2 |
+| Scenario IO | aerogrid_io | src/io/CMakeLists.txt | Member 4 |
+| Telemetry and Replay | aerogrid_telemetry | src/telemetry/CMakeLists.txt | Member 4 |
+| GUI | aerogrid_gui | src/gui/CMakeLists.txt | Member 3 |
+
+Target names must not be changed without coordinating with the project lead.
+New source files must be registered in the corresponding module CMake file.
+Cross-module dependencies must be coordinated with the project lead.
+
+### Shared Headers and Dependencies
+
+aerogrid_types is an INTERFACE library exposing the include directory.
+Modules that use shared headers link aerogrid_types instead of depending
+on the Core implementation solely for header access.
+
+Core and Navigation must remain Qt-independent.
+Qt package discovery and dependencies belong inside the modules that need Qt.
+Mock implementations must remain separate from production implementations.
+
+### Build Options
+
+Core is always built. Optional modules are disabled by default:
+
+- AEROGRID_BUILD_NAVIGATION
+- AEROGRID_BUILD_IO
+- AEROGRID_BUILD_TELEMETRY
+- AEROGRID_BUILD_GUI
+
+Each member enables their module during CMake configuration.
+An enabled module must provide its source CMake file; configuration fails
+with an explanatory error if that file has not been implemented yet.
+
+For example, configure a Core-only Debug build with:
+
+```powershell
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+After the Navigation module provides its CMake files, enable it with
+-DAEROGRID_BUILD_NAVIGATION=ON and a separate build directory.
+
+### Testing
+
+CTest provides BUILD_TESTING, enabled by default.
+Set -DBUILD_TESTING=OFF to build libraries without test executables.
+
+Each module maintains tests/<module>/CMakeLists.txt.
+Tests for enabled modules must be registered with add_test().
+Executable target names and registered test names must be unique.
+Core keeps the test names CoreTest, BatteryTest, SensorTest and InterfacesTest.
+Use CTest to run tests; executable locations follow the module build folders.
+
+Tests must pass before merging a module into main.
+Build directories must not be committed.
