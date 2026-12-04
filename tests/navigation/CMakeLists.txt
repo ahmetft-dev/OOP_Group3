@@ -26,3 +26,28 @@ add_navigation_test(formation_controller_test FormationControllerTest.cpp Naviga
 add_navigation_test(comm_network_graph_test CommNetworkGraphTest.cpp NavigationCommNetworkGraphTest)
 add_navigation_test(relay_coordinator_test RelayCoordinatorTest.cpp NavigationRelayCoordinatorTest)
 add_navigation_test(navigation_service_test NavigationServiceTest.cpp NavigationServiceTest)
+
+
+add_executable(navigation_core_integration_test
+    NavigationCoreIntegrationTest.cpp
+)
+
+target_link_libraries(navigation_core_integration_test
+    PRIVATE
+        aerogrid_navigation
+        aerogrid_core
+)
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(navigation_core_integration_test PRIVATE
+        -Wall
+        -Wextra
+        -Wpedantic
+        -Werror
+    )
+endif()
+
+add_test(
+    NAME NavigationCoreIntegrationTest
+    COMMAND navigation_core_integration_test
+)
