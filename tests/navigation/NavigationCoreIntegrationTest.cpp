@@ -67,7 +67,15 @@ void testRouteAndReplanning() {
 
     check(planningCalls == 1, "Core requests initial A* route");
     check(!first.uavs[0].plannedPath.empty(), "Core stores remaining waypoints");
-    check(first.uavs[0].position.distanceTo(scenario.uavs[0].position) > 0.0, "UAV moves along route");
+
+    const Vec2 initialPosition = scenario.uavs[0].position;
+    Vec2 currentPosition = first.uavs[0].position;
+    for (int tick = 0; tick < 20 && currentPosition.distanceTo(initialPosition) == 0.0; ++tick) {
+        engine.step(0.05);
+        currentPosition = engine.getSnapshot().uavs[0].position;
+    }
+    check(currentPosition.distanceTo(initialPosition) > 0.0, "UAV moves after turning toward the route");
+    check(planningCalls == 1, "Turning toward a waypoint does not request a new route");
 
     ZoneSpec zone;
     zone.id = "new-no-fly";

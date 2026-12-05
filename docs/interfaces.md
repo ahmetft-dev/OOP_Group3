@@ -48,21 +48,20 @@ Simulation frequency: 20 Hz.
 GUI rendering frequency is independent of simulation
 frequency.
 
-The GUI timer calls SimulationEngine::step(dt).
+The GUI simulation timer advances the live simulation with one
+`NavigationRuntime::step(dt)` call per tick.
 
-Paused simulations must not advance simulation time.
-
-Non-positive or non-finite time steps are invalid.
+A valid step while paused leaves simulation time unchanged.
+Non-positive or non-finite time steps throw `std::invalid_argument`.
 
 ## 5. Runtime Ownership
 
-SimulationEngine is the single owner of runtime state.
+`NavigationRuntime` owns one `SimulationEngine` and one `NavigationService`
+for the live simulation. The engine owns the live simulation state.
 
 Only the Core module may modify real UAV objects.
 
 Navigation produces calculated results and commands.
-
-GUI reads snapshots and sends commands to the engine.
 
 Telemetry and Replay must not modify live UAV objects.
 
@@ -72,9 +71,14 @@ Scenario describes the initial simulation state.
 
 ScenarioLoader reads and validates JSON files.
 
-The validated Scenario is passed to SimulationEngine.
+The application constructs `NavigationRuntime` with the validated `Scenario`.
+The runtime initializes Core and Navigation from that scenario.
 
 UAVSpec contains initial UAV parameters.
+
+`UAVSpec::maxTurnRateRadPerSec` and `UAVSpec::maxAcceleration` must be finite
+and positive. Their defaults are π radians per second and 60 simulation
+units per second squared.
 
 UAVSnapshot contains current UAV data.
 
@@ -117,7 +121,8 @@ Zone IDs must be unique within the world.
 WorldSnapshot represents a complete observable
 simulation state at simTimeSec.
 
-SimulationEngine::getSnapshot() returns a value copy.
+`NavigationRuntime::getSnapshot()` returns a `WorldSnapshot` by value from
+its engine.
 
 Consumers must treat snapshots as read-only data.
 
@@ -138,14 +143,17 @@ FlightMode and CommStatus are independent states.
 
 ## 9. SimulationEngine API
 
+This is the Core API used by `NavigationRuntime` and Core tests. Application
+code uses the runtime API described below for the live simulation.
+
 ```cpp
 explicit SimulationEngine(const Scenario& scenario);
 
-void start();
-void pause();
+void start() noexcept;
+void pause() noexcept;
 void reset();
 
-bool isRunning() const;
+bool isRunning() const noexcept;
 
 void step(double dt);
 
@@ -163,7 +171,9 @@ WorldSnapshot getSnapshot() const;
 reset() restores the initial Scenario and resets
 simulation time and map revision.
 
-## 10. NavigationService API
+## 10. Navigation APIs
+
+### NavigationService API
 
 ```cpp
 void configureFromScenario(const Scenario& scenario);
@@ -186,6 +196,39 @@ std::vector<RelayAssignment> assignRelayTargets(
 ```
 
 NavigationService must not modify UAV positions.
+
+### NavigationRuntime API
+
+Include `navigation/NavigationRuntime.h` to use the integrated simulation API.
+
+```cpp
+explicit NavigationRuntime(const Scenario& scenario);
+
+void start() noexcept;
+void pause() noexcept;
+void reset();
+void step(double dt);
+bool isRunning() const noexcept;
+WorldSnapshot getSnapshot() const;
+
+void setTarget(int uavId, Vec2 target);
+void addThreat(const ThreatZone& threat);
+void addNoFlyZone(const ZoneSpec& zone);
+void changeFormation(FormationType formation);
+```
+
+A new runtime starts paused. `reset()` restores the initial scenario in both
+Core and Navigation, resets simulation time and map revision to zero, and
+pauses the simulation.
+
+During a running step, the runtime synchronizes map changes with Navigation,
+updates communication status, applies relay assignments, and computes
+steering. It then advances Core, which requests any pending routes through
+the runtime's planner, and refreshes communication status for the resulting
+state.
+
+See the [Navigation module guide](navigation/README.md) for integration
+examples.
 
 ## 11. PathResult Contract
 
@@ -271,8 +314,19 @@ paths. A command can temporarily set Evading without changing the target or
 communication status. Return-to-home, emergency, and completed flights keep
 their existing behavior.
 
-Core enforces maximum speed and checks each movement segment against the map
-boundary, obstacles and no-fly zones. A rejected segment stops movement.
+Core applies maximum speed, turn rate and acceleration to path following and
+steering. Heading changes follow the shortest wrapped angle. The acceleration
+limit governs changes in speed along the direction of travel.
+
+Path following brakes to a stop at each waypoint and spends any remaining
+step time turning or moving toward the next one. A non-avoidance steering
+command traveling along the line to a waypoint also brakes for arrival. If
+the remaining distance is too short for full braking, arrival still stops at
+the waypoint.
+
+Core checks each movement segment against the map boundary, obstacles and
+no-fly zones. A rejected segment stops translation. A steering command can
+still turn the UAV in place.
 
 Steering calculations should use a consistent world
 snapshot for all UAVs in a simulation step.
@@ -335,27 +389,22 @@ paths on every simulation tick.
 
 ## 15. GUI Integration
 
-GUI sends commands using the SimulationEngine API.
-
-GUI reads WorldSnapshot for rendering.
-
-GUI must not update real UAV positions.
+The GUI sends live commands to the same `NavigationRuntime` instance that
+its simulation timer advances. It renders the `WorldSnapshot` returned by
+`NavigationRuntime::getSnapshot()`.
 
 Heading is converted from radians to degrees
 when required by Qt.
 
 ## 16. Telemetry and Replay
 
-Telemetry reads WorldSnapshot.
-
-ScenarioLoader provides a validated Scenario.
+Telemetry reads live `WorldSnapshot` values from the runtime, typically
+after a successful simulation step.
 
 TelemetryRecorder stores timestamped snapshots.
 
-Replay displays recorded snapshots without modifying
-live simulation objects.
-
-Live simulation steps are paused during Replay.
+During Replay, the application pauses `NavigationRuntime` and renders the
+recorded snapshots.
 
 No SQL or database dependencies are allowed.
 
@@ -369,8 +418,8 @@ Expected navigation failures use PathResult.
 
 Invalid commands must not leave partial state changes.
 
-Runtime failures must be handled without terminating
-the GUI application unexpectedly.
+The GUI handles exceptions from runtime commands and simulation steps so
+failures can be reported without terminating the application.
 
 ## 18. Git Workflow
 
@@ -395,6 +444,7 @@ Each member maintains the CMake files of their own modules.
 | Shared headers | aerogrid_types | CMakeLists.txt | Member 1 |
 | Core and SimulationEngine | aerogrid_core | src/core/CMakeLists.txt | Member 1 |
 | Navigation | aerogrid_navigation | src/navigation/CMakeLists.txt | Member 2 |
+| NavigationRuntime | aerogrid_navigation_runtime | src/navigation/CMakeLists.txt | Member 2 |
 | Scenario IO | aerogrid_io | src/io/CMakeLists.txt | Member 4 |
 | Telemetry and Replay | aerogrid_telemetry | src/telemetry/CMakeLists.txt | Member 4 |
 | GUI | aerogrid_gui | src/gui/CMakeLists.txt | Member 3 |
@@ -408,6 +458,10 @@ Cross-module dependencies must be coordinated with the project lead.
 aerogrid_types is an INTERFACE library exposing the include directory.
 Modules that use shared headers link aerogrid_types instead of depending
 on the Core implementation solely for header access.
+
+The GUI and other consumers of the integrated simulation link
+`aerogrid_navigation_runtime`, which links `aerogrid_core` and
+`aerogrid_navigation` publicly.
 
 Core and Navigation must remain Qt-independent.
 Qt package discovery and dependencies belong inside the modules that need Qt.
@@ -434,8 +488,14 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-After the Navigation module provides its CMake files, enable it with
--DAEROGRID_BUILD_NAVIGATION=ON and a separate build directory.
+To build and test Core and Navigation together, use a separate build
+directory.
+
+```powershell
+cmake -S . -B build/navigation -G Ninja -DCMAKE_BUILD_TYPE=Debug -DAEROGRID_BUILD_NAVIGATION=ON -DBUILD_TESTING=ON
+cmake --build build/navigation
+ctest --test-dir build/navigation --output-on-failure
+```
 
 ### Testing
 

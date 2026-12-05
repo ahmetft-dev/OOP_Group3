@@ -165,10 +165,11 @@ void testWaypointFollowing() {
           "The starting point should be omitted from the remaining waypoints.");
 
     engine.start();
-    engine.step(0.25);
+    engine.step(1.2);
     const UAVSnapshot moving = engine.getSnapshot().uavs[0];
-    check(near(moving.position.x, 23.0) && near(moving.position.y, 23.0) && near(moving.speed, 24.0),
-          "A single step should use its remaining time after reaching an intermediate waypoint.");
+    check(near(moving.position.x, 23.0) && moving.position.y > 20.0 && moving.position.y < 30.0 &&
+          moving.speed > 0.0 && moving.speed <= moving.maxSpeed,
+          "A single step should reach the first waypoint, turn, and use the remaining time on the next leg.");
     check(moving.plannedPath.size() == 2 && moving.flightMode == FlightMode::FollowingRoute,
           "The snapshot should include only the two remaining waypoints.");
     check(!engine.applyPathResult(request.mapRevision, request.uavs[0], route),
@@ -176,15 +177,18 @@ void testWaypointFollowing() {
 
     engine.pause();
     engine.step(1.0);
-    check(near(engine.getSnapshot().uavs[0].position.y, 23.0), "Pausing should freeze route progress.");
+    check(engine.getSnapshot().uavs[0].position.distanceTo(moving.position) == 0.0,
+          "Pausing should freeze route progress.");
 
     engine.start();
     engine.step(2.0);
-    const UAVSnapshot arrived = engine.getSnapshot().uavs[0];
+    const WorldSnapshot completed = engine.getSnapshot();
+    const UAVSnapshot& arrived = completed.uavs[0];
     check(near(arrived.position.x, 30.0) && near(arrived.position.y, 30.0) && arrived.speed == 0.0 &&
           arrived.plannedPath.empty() && arrived.flightMode == FlightMode::Completed,
           "The UAV should stop at the goal and mark the route complete.");
-    check(near(arrived.batteryPct, 89.9375), "Traversing several waypoints should charge for one simulation step.");
+    check(near(arrived.batteryPct, 90.0 - completed.simTimeSec / 36.0),
+          "Traversing several waypoints should charge only for the elapsed simulation time.");
 
     const WorldSnapshot alreadyAtGoal = engine.getSnapshot();
     check(engine.applyPathResult(alreadyAtGoal.mapRevision, alreadyAtGoal.uavs[0], {true, {{30.0, 30.0}}, {}}) &&
@@ -241,7 +245,8 @@ void testBatteryLimitOnPath() {
     engine.start();
     engine.step(1.0);
     const UAVSnapshot stopped = engine.getSnapshot().uavs[0];
-    check(near(stopped.position.x, 24.32) && stopped.batteryPct == 0.0 && stopped.speed == 0.0 &&
+    // Recon has power for 0.18 s, so its displacement from rest is 0.5 * 60 * 0.18^2.
+    check(near(stopped.position.x, 20.972) && stopped.batteryPct == 0.0 && stopped.speed == 0.0 &&
           stopped.flightMode == FlightMode::Emergency, "A depleted UAV should stop partway along its route.");
 }
 
@@ -268,6 +273,12 @@ void testLowBatteryReturnDuringMission() {
     expectException<std::logic_error>([&] { engine.setTarget(21, {140.0, 100.0}); });
 
     engine.step(0.05);
+    const UAVSnapshot turning = engine.getSnapshot().uavs[0];
+    check(returnRequests == 1 && turning.position.distanceTo(diverted.position) == 0.0 &&
+          !near(turning.headingRad, diverted.headingRad) &&
+          turning.flightMode == FlightMode::ReturningHome && !turning.plannedPath.empty(),
+          "The UAV should turn onto its return route after requesting it once.");
+    engine.step(1.0);
     const UAVSnapshot inbound = engine.getSnapshot().uavs[0];
     check(returnRequests == 1 && inbound.position.x < diverted.position.x && inbound.flightMode == FlightMode::ReturningHome,
           "The UAV should follow its base route in ReturningHome mode.");
@@ -290,6 +301,7 @@ void testLowBatteryReturnDuringMission() {
 void testReturnWithoutPlanner() {
     Scenario scenario = makeScenario();
     scenario.uavs[0].batteryPct = 20.0;
+    scenario.base.position = {40.0, 20.0};
     SimulationEngine engine(scenario);
     engine.start();
     engine.step(0.05);
@@ -304,14 +316,16 @@ void testReturnWithoutPlanner() {
     check(engine.applyPathResult(request.mapRevision, waiting, {true, {waiting.position, waiting.target}, {}}),
           "A route supplied later should still be accepted.");
     engine.step(0.05);
-    check(engine.getSnapshot().uavs[0].position.x < 20.0, "The UAV should begin moving when a path is supplied.");
+    check(engine.getSnapshot().uavs[0].position.x > 20.0, "The UAV should begin moving when a path is supplied.");
 }
 
 void testAutomaticPathRequests() {
     std::vector<int> requestedIds;
     std::vector<int> revisions;
     std::vector<double> times;
-    SimulationEngine engine(makeScenario(), [&](const WorldSnapshot& world, const UAVSnapshot& request) {
+    Scenario scenario = makeScenario();
+    scenario.uavs[0].target.y = scenario.uavs[0].position.y;
+    SimulationEngine engine(scenario, [&](const WorldSnapshot& world, const UAVSnapshot& request) {
         requestedIds.push_back(request.id);
         revisions.push_back(world.mapRevision);
         times.push_back(world.simTimeSec);
@@ -358,6 +372,7 @@ void testInvalidPlannerBatch() {
     int calls = 0;
     Scenario scenario = makeScenario();
     scenario.uavs[0].batteryPct = 20.0;
+    scenario.base.position = {40.0, 20.0};
     SimulationEngine engine(scenario, [&](const WorldSnapshot&, const UAVSnapshot& request) {
         ++calls;
         if (failBatch && request.id == 42) {
@@ -373,7 +388,7 @@ void testInvalidPlannerBatch() {
 
     failBatch = false;
     engine.step(0.05);
-    check(calls == 5 && engine.getSnapshot().uavs[0].position.x < 20.0,
+    check(calls == 5 && engine.getSnapshot().uavs[0].position.x > 20.0,
           "A corrected provider should receive all pending requests on the next step.");
 }
 
@@ -431,7 +446,7 @@ void testRelayAssignments() {
         }
         return PathResult{true, {request.position, request.target}, {}};
     });
-    engine.setTarget(63, {110.0, 100.0});
+    engine.setTarget(63, {110.0, 60.0});
     engine.start();
     engine.step(0.05);
     check(relayRequests.size() == 1 && engine.getSnapshot().uavs[2].speed > 0.0,
@@ -523,20 +538,24 @@ void testSteeringCommands() {
     engine.step(0.25, {{21, {0.0, 100.0}, true}});
 
     const UAVSnapshot evading = engine.getSnapshot().uavs[0];
-    check(near(evading.position.x, 20.0) && near(evading.position.y, 26.0) && near(evading.speed, 24.0),
-          "The command should change movement only within the UAV's speed limit.");
+    check(evading.position.x > 20.0 && evading.position.y > 20.0 &&
+          near(evading.position.distanceTo({20.0, 20.0}), 1.875) &&
+          near(evading.headingRad, std::acos(-1.0) / 4.0) && near(evading.speed, 15.0),
+          "The command should turn and accelerate the UAV only as far as the step allows.");
     check(evading.flightMode == FlightMode::Evading && evading.commStatus == CommStatus::Connected &&
           evading.target.x == 60.0 && evading.plannedPath.size() == 1,
           "Avoidance should preserve the route, target, and communication status.");
-    engine.step(0.25);
+    engine.step(1.5);
     const UAVSnapshot resumed = engine.getSnapshot().uavs[0];
-    check(resumed.position.x > 20.0 && resumed.position.y < 26.0 && resumed.flightMode == FlightMode::FollowingRoute,
+    check(resumed.position.distanceTo(resumed.target) < evading.position.distanceTo(evading.target) &&
+          resumed.flightMode == FlightMode::FollowingRoute,
           "The UAV should resume the planned route when the command expires.");
 
-    engine.step(0.25, {{42, {0.0, 10.0}, false}});
+    engine.step(0.25, {{42, {10.0, 0.0}, false}});
     const Vec2 commanded = engine.getSnapshot().uavs[1].position;
     engine.step(0.25);
-    check(near(commanded.y, 42.5) && engine.getSnapshot().uavs[1].position.y == commanded.y &&
+    check(near(commanded.x, 30.0 + 5.0 / 3.0) && near(commanded.y, 40.0) &&
+          engine.getSnapshot().uavs[1].position.distanceTo(commanded) == 0.0 &&
           engine.getSnapshot().uavs[1].speed == 0.0, "An unassigned UAV should not keep moving after its command expires.");
 }
 
@@ -547,7 +566,7 @@ void testMovementConstraints() {
     SimulationEngine engine(scenario);
     engine.start();
     for (const Vec2 requested : {Vec2{-24.0, 0.0}, Vec2{24.0, 0.0}, Vec2{0.0, 24.0}}) {
-        engine.step(1.0, {{21, requested, false}});
+        engine.step(1.25, {{21, requested, false}});
         const UAVSnapshot stopped = engine.getSnapshot().uavs[0];
         check(stopped.position.x == 20.0 && stopped.position.y == 20.0 && stopped.speed == 0.0,
               "The map edge, rectangle, and circle should reject crossing movements.");
@@ -557,22 +576,55 @@ void testMovementConstraints() {
     WorldSnapshot request = engine.getSnapshot();
     check(engine.applyPathResult(request.mapRevision, request.uavs[0], {true, {{20.0, 20.0}, {44.0, 20.0}}, {}}),
           "The waypoint fixture should request a segment across the rectangle.");
-    engine.step(1.0);
-    check(engine.getSnapshot().uavs[0].position.x == 20.0, "Waypoint movement should also respect blocked geometry.");
+    engine.step(2.0);
+    const UAVSnapshot blocked = engine.getSnapshot().uavs[0];
+    check(blocked.position.x < 34.0 && blocked.speed == 0.0 && !blocked.plannedPath.empty(),
+          "Waypoint movement should stop before crossing a blocked segment.");
 
-    engine.setTarget(21, {24.0, 20.0});
-    request = engine.getSnapshot();
-    check(engine.applyPathResult(request.mapRevision, request.uavs[0], {true, {{20.0, 20.0}, {24.0, 20.0}}, {}}),
+    SimulationEngine approach(makeScenario());
+    approach.setTarget(21, {24.0, 20.0});
+    request = approach.getSnapshot();
+    check(approach.applyPathResult(request.mapRevision, request.uavs[0], {true, {{20.0, 20.0}, {24.0, 20.0}}, {}}),
           "The short unobstructed route should apply.");
-    engine.step(1.0, {{21, {24.0, 0.0}, false}});
-    const UAVSnapshot arrived = engine.getSnapshot().uavs[0];
+    approach.start();
+    approach.step(1.0, {{21, {24.0, 0.0}, false}});
+    const UAVSnapshot arrived = approach.getSnapshot().uavs[0];
     check(arrived.position.x == 24.0 && arrived.speed == 0.0 && arrived.flightMode == FlightMode::Completed,
           "Normal steering should stop at a reached waypoint instead of overshooting the target.");
+}
+
+void testTurnAwayFromBoundary() {
+    Scenario scenario = makeScenario();
+    const Vec2 start{0.01, 20.0};
+    scenario.uavs[0].position = start;
+    SimulationEngine engine(scenario);
+    engine.start();
+
+    engine.step(1.0, {{21, {-24.0, 0.0}, false}});
+    const UAVSnapshot facingEdge = engine.getSnapshot().uavs[0];
+    check(facingEdge.position.distanceTo(start) == 0.0 && facingEdge.speed == 0.0 &&
+          near(std::abs(facingEdge.headingRad), std::acos(-1.0)),
+          "A blocked movement should stop translation while allowing the turn.");
+
+    const SteeringCommand away{21, {24.0, 0.0}, false};
+    engine.step(0.05, {away});
+    const UAVSnapshot turning = engine.getSnapshot().uavs[0];
+    check(turning.position.distanceTo(start) == 0.0 && turning.speed == 0.0 &&
+          std::abs(turning.headingRad) < std::abs(facingEdge.headingRad),
+          "A blocked heading should continue rotating toward the safe direction in place.");
+
+    for (int tick = 0; tick < 12; ++tick) {
+        engine.step(0.05, {away});
+    }
+    const UAVSnapshot clear = engine.getSnapshot().uavs[0];
+    check(clear.position.x > start.x && clear.speed > 0.0,
+          "After turning far enough, the UAV should move away from the boundary.");
 }
 
 void testSteeringValidationAndReturnPriority() {
     Scenario scenario = makeScenario();
     scenario.uavs[0].batteryPct = 19.0;
+    scenario.base.position = {40.0, 20.0};
     SimulationEngine engine(scenario, [](const WorldSnapshot&, const UAVSnapshot& request) {
         return PathResult{true, {request.position, request.target}, {}};
     });
@@ -586,9 +638,9 @@ void testSteeringValidationAndReturnPriority() {
     check(unchanged.simTimeSec == 0.0 && unchanged.uavs[0].target.x == 140.0 && unchanged.uavs[1].position.x == 30.0,
           "A rejected batch should not update positions, time, or targets.");
 
-    engine.step(0.05, {{21, {24.0, 0.0}, true}});
+    engine.step(0.05, {{21, {-24.0, 0.0}, true}});
     const UAVSnapshot returning = engine.getSnapshot().uavs[0];
-    check(returning.flightMode == FlightMode::ReturningHome && returning.position.x < 20.0 &&
+    check(returning.flightMode == FlightMode::ReturningHome && returning.position.x > 20.0 &&
           returning.target.x == scenario.base.position.x, "An external command should not override a battery return.");
 }
 
@@ -611,5 +663,6 @@ int main() {
     testLowBatteryCancelsRelayAssignment();
     testSteeringCommands();
     testMovementConstraints();
+    testTurnAwayFromBoundary();
     testSteeringValidationAndReturnPriority();
 }

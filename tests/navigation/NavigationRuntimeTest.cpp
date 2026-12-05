@@ -37,12 +37,18 @@ void testLifecycleAndReplanning() {
     runtime.start();
     runtime.step(0.05);
 
-    const auto moving = runtime.getSnapshot();
+    const auto started = runtime.getSnapshot();
 
-    check(moving.simTimeSec > 0.0, "Simulation advances");
-    check(!moving.uavs[0].plannedPath.empty(), "A* route installed");
-    check(moving.uavs[0].position.distanceTo(scenario.uavs[0].position) > 0.0,
-          "UAV moves along path");
+    check(started.simTimeSec > 0.0, "Simulation advances");
+    check(!started.uavs[0].plannedPath.empty(), "A* route installed");
+
+    const Vec2 initialPosition = scenario.uavs[0].position;
+    Vec2 currentPosition = started.uavs[0].position;
+    for (int tick = 0; tick < 20 && currentPosition.distanceTo(initialPosition) == 0.0; ++tick) {
+        runtime.step(0.05);
+        currentPosition = runtime.getSnapshot().uavs[0].position;
+    }
+    check(currentPosition.distanceTo(initialPosition) > 0.0, "UAV moves after turning toward the route");
 
     ZoneSpec zone;
     zone.id = "test-zone";
