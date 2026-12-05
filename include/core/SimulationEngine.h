@@ -62,6 +62,7 @@ private:
 
     RuntimeUav& findUav(int uavId);
     static void updateTarget(RuntimeUav& aircraft, Vec2 target);
+    static void setRelayAssignment(RuntimeUav& aircraft, std::optional<ActiveRelayAssignment> assignment) noexcept;
     void beginReturnHome(RuntimeUav& aircraft);
     void checkReturnAfterMovement(RuntimeUav& aircraft);
     void planPendingPaths();

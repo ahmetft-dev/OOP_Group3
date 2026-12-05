@@ -268,7 +268,7 @@ void SimulationEngine::step(double dt, const std::vector<SteeringCommand>& steer
             aircraft.needsPath = true;
         }
         if (aircraft.relayAssignment && uav.getFlightMode() == FlightMode::Emergency) {
-            aircraft.relayAssignment.reset();
+            setRelayAssignment(aircraft, std::nullopt);
             uav.clearPlannedPath();
             aircraft.needsPath = false;
         }
@@ -294,7 +294,7 @@ void SimulationEngine::setTarget(int uavId, Vec2 target) {
         throw std::invalid_argument("UAV target must be inside the map.");
     }
     updateTarget(aircraft, target);
-    aircraft.relayAssignment.reset();
+    setRelayAssignment(aircraft, std::nullopt);
 }
 
 void SimulationEngine::updateTarget(RuntimeUav& aircraft, Vec2 target) {
@@ -302,6 +302,17 @@ void SimulationEngine::updateTarget(RuntimeUav& aircraft, Vec2 target) {
         aircraft.uav->setTarget(target);
         aircraft.needsPath = aircraft.uav->acceptsRoute();
     }
+}
+
+void SimulationEngine::setRelayAssignment(RuntimeUav& aircraft,
+                                          std::optional<ActiveRelayAssignment> assignment) noexcept {
+    if (aircraft.relayAssignment.has_value() != assignment.has_value()) {
+        // Only Relay aircraft can have an assignment after batch validation.
+        auto& relay = static_cast<RelayUAV&>(*aircraft.uav);
+        relay.setRelayAssignmentActive(assignment.has_value());
+        aircraft.returnEnergy.reset();
+    }
+    aircraft.relayAssignment = assignment;
 }
 
 bool SimulationEngine::applyPathResult(int plannedMapRevision, const UAVSnapshot& plannedUav, const PathResult& result) {
@@ -381,10 +392,10 @@ void SimulationEngine::applyRelayAssignments(const std::vector<RelayAssignment>&
             const Vec2 missionTarget = relay.relayAssignment
                 ? relay.relayAssignment->missionTarget : relay.uav->getTarget();
             updateTarget(relay, *assignment.target);
-            relay.relayAssignment = ActiveRelayAssignment{*assignment.assignedUavId, missionTarget};
+            setRelayAssignment(relay, ActiveRelayAssignment{*assignment.assignedUavId, missionTarget});
         } else if (relay.relayAssignment) {
             updateTarget(relay, relay.relayAssignment->missionTarget);
-            relay.relayAssignment.reset();
+            setRelayAssignment(relay, std::nullopt);
         }
     }
 }
@@ -506,7 +517,7 @@ bool SimulationEngine::canReuseReturnPlan(const ReturnPlan& plan, const UAV& uav
 
 void SimulationEngine::beginReturnHome(RuntimeUav& aircraft) {
     aircraft.uav->orderReturnHome(initialScenario.base.position);
-    aircraft.relayAssignment.reset();
+    setRelayAssignment(aircraft, std::nullopt);
     aircraft.needsPath = aircraft.uav->acceptsRoute();
     aircraft.returnPlan.reset();
     if (!aircraft.needsPath) {
