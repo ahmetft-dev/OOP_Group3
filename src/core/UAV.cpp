@@ -168,6 +168,18 @@ void UAV::stepFlight(double dt, const SteeringCommand* steering, const MovementC
     }
 }
 
+bool UAV::advanceMission() noexcept {
+    if (flightState.mode() != FlightMode::Completed || hasReturnOrder()) {
+        return false;
+    }
+    const auto next = selectNextMissionTarget();
+    if (!next) {
+        return false;
+    }
+    changeMissionTarget(*next);
+    return true;
+}
+
 void UAV::updateAlongPath(double dt, const MovementCheck& allowsMovement) {
     validateTimeStep(dt);
     if (flightState.isStopped()) {
@@ -446,11 +458,15 @@ void UAV::setTarget(Vec2 newTarget) {
         if (flightState.hasReturnOrder()) {
             throw std::logic_error("The UAV is reserved for a low-battery return until reset.");
         }
-        clearPlannedPath();
-        target = newTarget;
-        flightState.changeTarget();
+        changeMissionTarget(newTarget);
         onMissionTargetChanged(newTarget);
     }
+}
+
+void UAV::changeMissionTarget(Vec2 newTarget) noexcept {
+    clearPlannedPath();
+    target = newTarget;
+    flightState.changeTarget();
 }
 
 void UAV::setPlannedPath(std::vector<Vec2> remainingWaypoints, FlightMode routeMode) {

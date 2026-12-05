@@ -21,6 +21,7 @@ public:
 
     void update(double dt) override;
     void stepFlight(double dt, const SteeringCommand* steering, const MovementCheck& allowsMovement);
+    bool advanceMission() noexcept;
     void updateAlongPath(double dt, const MovementCheck& allowsMovement = {});
     void updateWithSteering(double dt, Vec2 desiredVelocity, bool avoidanceActive, const MovementCheck& allowsMovement);
     virtual UAVSnapshot getSnapshot() const;
@@ -49,9 +50,11 @@ protected:
     virtual double currentPowerWatts() const noexcept;
     virtual void onMissionTargetChanged(Vec2) noexcept {}
     virtual void onMissionArrival() noexcept {}
+    virtual std::optional<Vec2> selectNextMissionTarget() noexcept { return std::nullopt; }
 
 private:
     Vec2 limitVelocity(Vec2 desiredVelocity) const;
+    void changeMissionTarget(Vec2 newTarget) noexcept;
     void discardPath() noexcept;
     void completePath(double dt, double arrivalTime);
     double energyRateWhPerSecond() const noexcept;

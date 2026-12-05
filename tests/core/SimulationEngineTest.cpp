@@ -970,6 +970,104 @@ void testCargoPayloadAffectsReturnDecision() {
           "A return that requires more energy with cargo than the battery holds should enter Emergency.");
 }
 
+void testReconPatrolSequence() {
+    Scenario scenario;
+    scenario.map = {100.0, 100.0, 10.0};
+    scenario.base.position = {10.0, 20.0};
+    const Vec2 first{24.0, 20.0};
+    const Vec2 second{28.0, 20.0};
+    const Vec2 third{28.0, 24.0};
+    auto spec = drone(21, UAVType::Recon, {20.0, 20.0});
+    spec.target = {80.0, 80.0};
+    spec.patrolWaypoints = {first, first, second, third};
+    scenario.uavs.push_back(spec);
+
+    std::vector<Vec2> requests;
+    SimulationEngine engine(scenario, [&requests](const WorldSnapshot& world, const UAVSnapshot& request) {
+        if (request.flightMode != FlightMode::ReturningHome) {
+            requests.push_back(request.target);
+        }
+        return directRoute(world, request);
+    });
+    const UAVSnapshot initial = engine.getSnapshot().uavs.front();
+    check(initial.recon && initial.recon->patrolWaypointIndex == 0 && initial.target.distanceTo(first) == 0.0,
+          "Recon should start with the first configured patrol point.");
+
+    engine.start();
+    const std::vector<Vec2> visits{first, second, third, first};
+    const std::vector<std::size_t> nextIndices{2, 3, 0, 2};
+    for (std::size_t i = 0; i < visits.size(); ++i) {
+        engine.step(3.0);
+        const UAVSnapshot visited = engine.getSnapshot().uavs.front();
+        check(requests.size() == i + 1 && requests.back().distanceTo(visits[i]) == 0.0 &&
+              visited.position.distanceTo(visits[i]) == 0.0 && visited.recon &&
+              visited.recon->patrolWaypointIndex == nextIndices[i] &&
+              visited.target.distanceTo(spec.patrolWaypoints[nextIndices[i]]) == 0.0,
+              "Recon should request one route per distinct point, visit in order, and wrap to the start.");
+    }
+
+    engine.setTarget(21, {24.0, 24.0});
+    engine.step(3.0);
+    const UAVSnapshot retargeted = engine.getSnapshot().uavs.front();
+    check(retargeted.recon && !retargeted.recon->patrolWaypointIndex &&
+          retargeted.flightMode == FlightMode::Completed && retargeted.position.distanceTo({24.0, 24.0}) == 0.0,
+          "A manual target should replace the automatic patrol.");
+    engine.reset();
+    check(engine.getSnapshot().uavs.front().recon->patrolWaypointIndex == 0,
+          "Reset should restore the patrol from its first point.");
+
+    scenario.uavs.front().patrolWaypoints = {first};
+    SimulationEngine singlePoint(scenario, directRoute);
+    singlePoint.start();
+    singlePoint.step(3.0);
+    singlePoint.step(3.0);
+    const UAVSnapshot held = singlePoint.getSnapshot().uavs.front();
+    check(held.flightMode == FlightMode::Completed && held.position.distanceTo(first) == 0.0,
+          "A single-point patrol should hold at the point after arrival.");
+
+    scenario.uavs.front().patrolWaypoints = {{-1.0, 20.0}};
+    expectException<std::invalid_argument>([&] { SimulationEngine invalid(scenario); });
+}
+
+void testReconSensorDutyAffectsReturn() {
+    Scenario activeScenario;
+    activeScenario.map = {100.0, 100.0, 10.0};
+    activeScenario.base.position = {10.0, 20.0};
+    auto spec = drone(21, UAVType::Recon, {30.0, 20.0});
+    spec.maxSpeed = 1.0;
+    spec.maxAcceleration = 1.0;
+    spec.batteryPct = 20.7;
+    spec.target = {50.0, 20.0};
+    spec.patrolWaypoints = {{50.0, 20.0}, {60.0, 20.0}};
+    spec.sensorDuty = 1.0;
+    activeScenario.uavs.push_back(spec);
+    Scenario idleScenario = activeScenario;
+    idleScenario.uavs.front().sensorDuty = 0.0;
+
+    SimulationEngine activeEngine(activeScenario, directRoute);
+    SimulationEngine idleEngine(idleScenario, directRoute);
+    activeEngine.start();
+    idleEngine.start();
+    activeEngine.step(0.05);
+    idleEngine.step(0.05);
+    const UAVSnapshot active = activeEngine.getSnapshot().uavs.front();
+    const UAVSnapshot idle = idleEngine.getSnapshot().uavs.front();
+    const double activeReturnWh = 22.0 * 140.0 / 3600.0;
+    check(active.returnEnergy && near(active.returnEnergy->requiredWh, activeReturnWh) &&
+          idle.returnEnergy && active.returnEnergy->requiredWh > idle.returnEnergy->requiredWh &&
+          active.returnEnergy->reserveWh == idle.returnEnergy->reserveWh &&
+          active.flightMode == FlightMode::ReturningHome && idle.flightMode == FlightMode::FollowingRoute &&
+          active.recon && active.recon->sensorDuty == 1.0 && !active.recon->patrolWaypointIndex,
+          "Sensor power should increase return energy and trigger an earlier return from patrol.");
+
+    activeEngine.step(22.0);
+    const UAVSnapshot returned = activeEngine.getSnapshot().uavs.front();
+    check(returned.flightMode == FlightMode::Completed &&
+          returned.position.distanceTo(activeScenario.base.position) == 0.0 &&
+          near(returned.batteryPct, 20.7 - activeReturnWh),
+          "The actual return should use the estimated sensor-inclusive energy and end at base.");
+}
+
 } // namespace
 
 int main() {
@@ -999,4 +1097,6 @@ int main() {
     testSteeringValidationAndReturnPriority();
     testCargoDeliveryAndUnloadedReturnEstimate();
     testCargoPayloadAffectsReturnDecision();
+    testReconPatrolSequence();
+    testReconSensorDutyAffectsReturn();
 }

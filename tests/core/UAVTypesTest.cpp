@@ -49,6 +49,26 @@ void testProfiles() {
     checkProfile(relay, UAVType::Relay, 98.75);
 }
 
+void testReconSensorPowerAndValidation() {
+    UAVSpec spec = exampleSpec(UAVType::Recon);
+    spec.sensorDuty = 0.5;
+    ReconUAV recon(spec);
+    checkProfile(recon, UAVType::Recon, 98.8);
+    const auto status = recon.getSnapshot().recon;
+    check(status && status->sensorDuty == 0.5 && !status->patrolWaypointIndex,
+          "Recon should report sensor duty and keep normal missions without a patrol list.");
+
+    for (const double invalid : {-0.1, 1.1, std::numeric_limits<double>::quiet_NaN()}) {
+        spec.sensorDuty = invalid;
+        try {
+            ReconUAV rejected(spec);
+        } catch (const std::invalid_argument&) {
+            continue;
+        }
+        throw std::runtime_error("Recon must reject invalid sensor duty.");
+    }
+}
+
 void testCargoPayloadPowerAndValidation() {
     UAVSpec spec = exampleSpec(UAVType::Cargo);
     spec.payloadWeightKg = 3.0;
@@ -134,6 +154,7 @@ void testInvalidPositionPreservesCharge() {
 
 int main() {
     testProfiles();
+    testReconSensorPowerAndValidation();
     testCargoPayloadPowerAndValidation();
     testCargoSteeringArrival();
     testBatteryDepletion();

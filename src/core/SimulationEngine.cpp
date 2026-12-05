@@ -113,6 +113,10 @@ void validateScenario(const Scenario& scenario) {
         if (!isOnMap(spec.position, map) || !isOnMap(spec.target, map)) {
             throw std::invalid_argument("UAV position and target must be inside the map.");
         }
+        if (spec.type == UAVType::Recon && std::any_of(spec.patrolWaypoints.begin(), spec.patrolWaypoints.end(),
+            [&map](Vec2 waypoint) { return !isOnMap(waypoint, map); })) {
+            throw std::invalid_argument("Recon patrol waypoints must be inside the map.");
+        }
     }
 
     std::unordered_set<std::string> zoneIds;
@@ -260,6 +264,9 @@ void SimulationEngine::step(double dt, const std::vector<SteeringCommand>& steer
         const auto command = commandsById.find(uav.getId());
         uav.stepFlight(dt, command == commandsById.end() ? nullptr : command->second, movementCheck);
         checkReturnAfterMovement(aircraft);
+        if (uav.advanceMission()) {
+            aircraft.needsPath = true;
+        }
         if (aircraft.relayAssignment && uav.getFlightMode() == FlightMode::Emergency) {
             aircraft.relayAssignment.reset();
             uav.clearPlannedPath();

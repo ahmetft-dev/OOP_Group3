@@ -151,6 +151,35 @@ void testRelayLifecycle() {
           "Reset clears communication status");
 }
 
+void testReconPatrolRequestsNextNavigationRoute() {
+    Scenario scenario;
+    scenario.map = {100.0, 100.0, 10.0};
+    scenario.base.position = {5.0, 25.0};
+    const Vec2 first{25.0, 25.0};
+    const Vec2 second{45.0, 25.0};
+    UAVSpec spec = makeUav(1, UAVType::Recon, {15.0, 25.0}, {85.0, 85.0});
+    spec.patrolWaypoints = {first, second};
+    scenario.uavs.push_back(spec);
+
+    NavigationRuntime runtime(scenario);
+    runtime.start();
+    runtime.step(0.05);
+    const UAVSnapshot outbound = runtime.getSnapshot().uavs.front();
+    check(!outbound.plannedPath.empty() && outbound.plannedPath.back().distanceTo(first) == 0.0,
+          "Navigation should plan to the first patrol point.");
+
+    runtime.step(3.0);
+    const UAVSnapshot arrived = runtime.getSnapshot().uavs.front();
+    check(arrived.position.distanceTo(first) == 0.0 && arrived.recon &&
+          arrived.recon->patrolWaypointIndex == 1 && arrived.target.distanceTo(second) == 0.0,
+          "Recon should reach the first point and select the next one.");
+
+    runtime.step(0.05);
+    const UAVSnapshot next = runtime.getSnapshot().uavs.front();
+    check(!next.plannedPath.empty() && next.plannedPath.back().distanceTo(second) == 0.0,
+          "Navigation should plan the next patrol leg on the next step.");
+}
+
 void testReturnRouteBecomesUnavailable() {
     Scenario scenario;
     scenario.map = {100.0, 100.0, 10.0};
@@ -278,6 +307,7 @@ int main() {
     try {
         testLifecycleAndReplanning();
         testRelayLifecycle();
+        testReconPatrolRequestsNextNavigationRoute();
         testReturnRouteBecomesUnavailable();
         testCollisionAvoidance();
         testExternalCommands();

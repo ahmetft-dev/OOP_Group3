@@ -2,6 +2,7 @@
 #define TYPES_H
 
 #include <cmath>
+#include <cstddef>
 #include <optional>
 #include <vector>
 #include <string>
@@ -127,6 +128,11 @@ struct CargoDelivery {
     bool delivered = false;
 };
 
+struct ReconStatus {
+    double sensorDuty = 0.0;
+    std::optional<std::size_t> patrolWaypointIndex;
+};
+
 struct UAVSnapshot {
     int id = 0;
 
@@ -153,6 +159,7 @@ struct UAVSnapshot {
     std::optional<ReturnEnergyEstimate> returnEnergy;
     std::optional<std::string> emergencyReason;
     std::optional<CargoDelivery> cargo;
+    std::optional<ReconStatus> recon;
 };
 
 // ==================== WORLD SNAPSHOT ====================
