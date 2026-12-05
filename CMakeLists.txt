@@ -18,6 +18,7 @@ option(AEROGRID_BUILD_NAVIGATION "Build the Navigation module" OFF)
 option(AEROGRID_BUILD_IO "Build the Scenario IO module" OFF)
 option(AEROGRID_BUILD_TELEMETRY "Build the Telemetry module" OFF)
 option(AEROGRID_BUILD_GUI "Build the GUI module" OFF)
+option(AEROGRID_BUILD_CORE_DEMO "Build the Core and Navigation console demo" OFF)
 
 # Core is always built and remains independent of Qt.
 add_subdirectory(src/core)
@@ -46,3 +47,16 @@ foreach(module navigation io telemetry gui)
         endif()
     endif()
 endforeach()
+
+if(AEROGRID_BUILD_CORE_DEMO)
+    if(NOT TARGET aerogrid_navigation_runtime)
+        message(FATAL_ERROR "AEROGRID_BUILD_CORE_DEMO requires AEROGRID_BUILD_NAVIGATION=ON.")
+    endif()
+
+    add_executable(aerogrid_core_demo examples/core_demo.cpp)
+    target_link_libraries(aerogrid_core_demo PRIVATE aerogrid_navigation_runtime)
+
+    if(BUILD_TESTING)
+        add_test(NAME CoreDemo COMMAND aerogrid_core_demo)
+    endif()
+endif()
