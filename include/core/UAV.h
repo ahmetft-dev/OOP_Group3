@@ -5,11 +5,13 @@
 #include "core/CommTransceiver.h"
 #include "core/GpsSensor.h"
 #include "core/SimEntity.h"
+#include "core/UAVState.h"
 
 #include <cstddef>
 #include <functional>
 
 struct UAVSpec;
+struct SteeringCommand;
 
 class UAV : public SimEntity {
 public:
@@ -18,6 +20,7 @@ public:
     virtual UAVType getType() const noexcept = 0;
 
     void update(double dt) override;
+    void stepFlight(double dt, const SteeringCommand* steering, const MovementCheck& allowsMovement);
     void updateAlongPath(double dt, const MovementCheck& allowsMovement = {});
     void updateWithSteering(double dt, Vec2 desiredVelocity, bool avoidanceActive, const MovementCheck& allowsMovement);
     UAVSnapshot getSnapshot() const;
@@ -25,6 +28,9 @@ public:
     Vec2 getTarget() const noexcept;
     FlightMode getFlightMode() const noexcept;
     bool needsBatteryReturn() const;
+    bool hasReturnOrder() const noexcept;
+    bool acceptsRoute() const noexcept;
+    FlightMode previewReturnHome(Vec2 base) const noexcept;
 
     void setVelocity(Vec2 newVelocity);
     void setTarget(Vec2 newTarget);
@@ -32,6 +38,7 @@ public:
     void clearPlannedPath() noexcept;
     void setFlightMode(FlightMode newMode) noexcept;
     void setCommStatus(CommStatus newStatus) noexcept;
+    void orderReturnHome(Vec2 base);
 
 protected:
     UAV(const UAVSpec& spec, double batteryCapacityWh, double powerDrawWatts = 0.0);
@@ -39,6 +46,8 @@ protected:
 
 private:
     Vec2 limitVelocity(Vec2 desiredVelocity) const;
+    void discardPath() noexcept;
+    void completePath() noexcept;
     double poweredTime(double dt) const noexcept;
     void consumeEnergyForStep(double dt);
 
@@ -52,7 +61,7 @@ private:
     Vec2 target;
     Vec2 velocity;
     double headingRad = 0.0;
-    FlightMode flightMode = FlightMode::Idle;
+    UAVState flightState;
     CommStatus commStatus = CommStatus::Disconnected;
     std::vector<Vec2> plannedPath;
     std::size_t nextWaypoint = 0;

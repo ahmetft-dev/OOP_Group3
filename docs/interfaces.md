@@ -259,7 +259,8 @@ bool SimulationEngine::applyPathResult(
 ```
 
 Use the map revision and UAV snapshot taken when requesting the route.
-The engine returns false if the revision, position, or target has changed.
+The engine returns false if the revision, position, or target has changed,
+or if the UAV is in Emergency or has completed its return home.
 A current failed result clears the active path. A current successful
 result supplies the remaining waypoints for the engine to follow.
 Changing a target clears that UAV's route. Changing the map clears all routes.
@@ -313,6 +314,13 @@ one step to the specified UAV. UAVs without a command follow their planned
 paths. A command can temporarily set Evading without changing the target or
 communication status. Return-to-home, emergency, and completed flights keep
 their existing behavior.
+
+`UAVState` owns flight mode transitions and the return-home order.
+`PatrolBehavior` chooses route following or normal steering.
+`EvadeBehavior` consumes an active avoidance command for one step.
+`ReturnToBaseBehavior` follows the validated route to base when one is
+available. The UAV applies the selected motion once using the same physical
+limits and world checks.
 
 Core applies maximum speed, turn rate and acceleration to path following and
 steering. Heading changes follow the shortest wrapped angle. The acceleration

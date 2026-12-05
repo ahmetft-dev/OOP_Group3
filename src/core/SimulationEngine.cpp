@@ -256,21 +256,14 @@ void SimulationEngine::step(double dt, const std::vector<SteeringCommand>& steer
     const UAV::MovementCheck movementCheck = [this](Vec2 from, Vec2 to) { return allowsMovement(from, to); };
     planPendingPaths();
     for (auto& aircraft : uavs) {
-        if (!hasReturnedHome(aircraft)) {
-            UAV& uav = *aircraft.uav;
-            const auto command = commandsById.find(uav.getId());
-            if (command != commandsById.end() && !aircraft.batteryReturnOrdered &&
-                uav.getFlightMode() != FlightMode::Emergency && uav.getFlightMode() != FlightMode::Completed) {
-                uav.updateWithSteering(dt, command->second->desiredVelocity, command->second->avoidanceActive, movementCheck);
-            } else {
-                uav.updateAlongPath(dt, movementCheck);
-            }
-        }
-        if (shouldReturnHome(aircraft)) {
+        UAV& uav = *aircraft.uav;
+        const auto command = commandsById.find(uav.getId());
+        uav.stepFlight(dt, command == commandsById.end() ? nullptr : command->second, movementCheck);
+        if (uav.needsBatteryReturn()) {
             beginReturnHome(aircraft);
-        } else if (aircraft.relayAssignment && aircraft.uav->getFlightMode() == FlightMode::Emergency) {
+        } else if (aircraft.relayAssignment && uav.getFlightMode() == FlightMode::Emergency) {
             aircraft.relayAssignment.reset();
-            aircraft.uav->clearPlannedPath();
+            uav.clearPlannedPath();
             aircraft.needsPath = false;
         }
     }
@@ -294,24 +287,21 @@ void SimulationEngine::setTarget(int uavId, Vec2 target) {
     if (!isOnMap(target, initialScenario.map)) {
         throw std::invalid_argument("UAV target must be inside the map.");
     }
-    if (aircraft.batteryReturnOrdered && !samePoint(aircraft.uav->getTarget(), target)) {
-        throw std::logic_error("The UAV is reserved for a low-battery return until reset.");
-    }
-    aircraft.relayAssignment.reset();
     updateTarget(aircraft, target);
+    aircraft.relayAssignment.reset();
 }
 
 void SimulationEngine::updateTarget(RuntimeUav& aircraft, Vec2 target) {
     if (!samePoint(aircraft.uav->getTarget(), target)) {
         aircraft.uav->setTarget(target);
-        aircraft.needsPath = true;
+        aircraft.needsPath = aircraft.uav->acceptsRoute();
     }
 }
 
 bool SimulationEngine::applyPathResult(int plannedMapRevision, const UAVSnapshot& plannedUav, const PathResult& result) {
     RuntimeUav& aircraft = findUav(plannedUav.id);
     const UAV& uav = *aircraft.uav;
-    if (hasReturnedHome(aircraft) || plannedMapRevision != mapRevision ||
+    if (!uav.acceptsRoute() || plannedMapRevision != mapRevision ||
         !samePoint(plannedUav.position, uav.getPosition()) ||
         !samePoint(plannedUav.target, uav.getTarget())) {
         return false;
@@ -370,7 +360,8 @@ void SimulationEngine::applyRelayAssignments(const std::vector<RelayAssignment>&
                 throw std::invalid_argument("Invalid relay target or assigned UAV ID.");
             }
             findUav(*assignment.assignedUavId);
-            if (relay.batteryReturnOrdered || shouldReturnHome(relay) || relay.uav->getSnapshot().batteryPct == 0.0) {
+            if (relay.uav->hasReturnOrder() || relay.uav->needsBatteryReturn() ||
+                relay.uav->getFlightMode() == FlightMode::Emergency) {
                 throw std::logic_error("The Relay UAV has insufficient battery for a relay assignment.");
             }
         }
@@ -394,7 +385,8 @@ void SimulationEngine::applyRelayAssignments(const std::vector<RelayAssignment>&
 
 void SimulationEngine::planPendingPaths() {
     if (std::none_of(uavs.begin(), uavs.end(), [this](const RuntimeUav& aircraft) {
-        return shouldReturnHome(aircraft) || (pathPlanner && aircraft.needsPath);
+        return aircraft.uav->needsBatteryReturn() ||
+            (pathPlanner && aircraft.needsPath && aircraft.uav->acceptsRoute());
     })) {
         return;
     }
@@ -411,18 +403,18 @@ void SimulationEngine::planPendingPaths() {
     for (std::size_t i = 0; i < uavs.size(); ++i) {
         auto& aircraft = uavs[i];
         auto& request = world.uavs[i];
-        const bool divertHome = shouldReturnHome(aircraft);
+        const bool divertHome = aircraft.uav->needsBatteryReturn();
         if (divertHome) {
             request.target = world.base.position;
             request.relayAssignedUavId.reset();
             request.plannedPath.clear();
             request.velocity = {};
             request.speed = 0.0;
-            request.flightMode = samePoint(request.position, request.target)
-                ? FlightMode::Completed : FlightMode::ReturningHome;
+            request.flightMode = aircraft.uav->previewReturnHome(request.target);
         }
 
-        const bool needsPath = divertHome ? request.flightMode == FlightMode::ReturningHome : aircraft.needsPath;
+        const bool needsPath = divertHome ? request.flightMode == FlightMode::ReturningHome :
+            (aircraft.needsPath && aircraft.uav->acceptsRoute());
         const bool requestPath = pathPlanner && needsPath;
         if (divertHome || requestPath) {
             pending.push_back({aircraft, request, divertHome, requestPath, std::nullopt});
@@ -445,27 +437,15 @@ void SimulationEngine::planPendingPaths() {
     }
 }
 
-bool SimulationEngine::shouldReturnHome(const RuntimeUav& aircraft) {
-    return !aircraft.batteryReturnOrdered && aircraft.uav->needsBatteryReturn();
-}
-
-bool SimulationEngine::hasReturnedHome(const RuntimeUav& aircraft) const {
-    return aircraft.batteryReturnOrdered && aircraft.uav->getFlightMode() == FlightMode::Completed;
-}
-
 void SimulationEngine::beginReturnHome(RuntimeUav& aircraft) {
+    aircraft.uav->orderReturnHome(initialScenario.base.position);
     aircraft.relayAssignment.reset();
-    aircraft.uav->clearPlannedPath();
-    aircraft.uav->setTarget(initialScenario.base.position);
-    aircraft.batteryReturnOrdered = true;
-    aircraft.needsPath = !samePoint(aircraft.uav->getPosition(), initialScenario.base.position);
-    aircraft.uav->setFlightMode(aircraft.needsPath ? FlightMode::ReturningHome : FlightMode::Completed);
+    aircraft.needsPath = aircraft.uav->acceptsRoute();
 }
 
 void SimulationEngine::installPath(RuntimeUav& aircraft, std::optional<std::vector<Vec2>> path) {
     if (path) {
-        const FlightMode routeMode = aircraft.batteryReturnOrdered ? FlightMode::ReturningHome : FlightMode::FollowingRoute;
-        aircraft.uav->setPlannedPath(std::move(*path), routeMode);
+        aircraft.uav->setPlannedPath(std::move(*path));
     } else {
         aircraft.uav->clearPlannedPath();
     }
@@ -503,7 +483,7 @@ void SimulationEngine::addNoFlyZone(const ZoneSpec& zone) {
 void SimulationEngine::invalidatePlannedPaths() noexcept {
     for (auto& aircraft : uavs) {
         aircraft.uav->clearPlannedPath();
-        aircraft.needsPath = !hasReturnedHome(aircraft);
+        aircraft.needsPath = aircraft.uav->acceptsRoute();
     }
 }
 

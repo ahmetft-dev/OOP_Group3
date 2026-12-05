@@ -3,6 +3,8 @@ add_library(aerogrid_core STATIC
     Battery.cpp
     GpsSensor.cpp
     CommTransceiver.cpp
+    FlightBehavior.cpp
+    UAVState.cpp
     UAV.cpp
     ReconUAV.cpp
     CargoUAV.cpp
