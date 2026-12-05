@@ -21,9 +21,10 @@ public:
 
     void update(double dt) override;
     void stepFlight(double dt, const SteeringCommand* steering, const MovementCheck& allowsMovement);
+    bool advanceMission() noexcept;
     void updateAlongPath(double dt, const MovementCheck& allowsMovement = {});
     void updateWithSteering(double dt, Vec2 desiredVelocity, bool avoidanceActive, const MovementCheck& allowsMovement);
-    UAVSnapshot getSnapshot() const;
+    virtual UAVSnapshot getSnapshot() const;
     Vec2 getGpsPosition() const;
     Vec2 getTarget() const noexcept;
     FlightMode getFlightMode() const noexcept;
@@ -46,16 +47,22 @@ public:
 protected:
     UAV(const UAVSpec& spec, double batteryCapacityWh, double powerDrawWatts = 0.0);
     void consumeEnergyWh(double amount);
+    virtual double currentPowerWatts() const noexcept;
+    virtual void onMissionTargetChanged(Vec2) noexcept {}
+    virtual void onMissionArrival() noexcept {}
+    virtual std::optional<Vec2> selectNextMissionTarget() noexcept { return std::nullopt; }
 
 private:
     Vec2 limitVelocity(Vec2 desiredVelocity) const;
+    void changeMissionTarget(Vec2 newTarget) noexcept;
     void discardPath() noexcept;
-    void completePath() noexcept;
+    void completePath(double dt, double arrivalTime);
+    double energyRateWhPerSecond() const noexcept;
     double poweredTime(double dt) const noexcept;
     void consumeEnergyForStep(double dt);
 
     Battery battery;
-    double powerWhPerSecond;
+    double basePowerWatts;
     GpsSensor gps;
     CommTransceiver transceiver;
     double maxSpeed;

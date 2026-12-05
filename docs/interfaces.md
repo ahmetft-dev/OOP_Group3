@@ -90,6 +90,37 @@ not replacements for missing required JSON fields.
 Base communication range defaults to 250 units.
 An optional JSON base.comm_range can override it.
 
+### Cargo delivery
+
+Cargo scenarios can set `UAVSpec.payloadWeightKg` to a finite, non-negative
+weight in kilograms. The default is zero. The mission target is the delivery
+point. A new mission target updates the point while delivery is pending.
+
+A Cargo snapshot includes `cargo.payloadWeightKg`, `cargo.deliveryPoint`
+and `cargo.delivered`. Completing the mission at the delivery point releases
+the payload once. A return to base carries any remaining payload. Reset
+restores the scenario's package and delivery point.
+
+Cargo uses a simulation power model of 240 W empty plus 20 W per carried
+kilogram. Movement, battery consumption, and return energy estimates use
+the same power draw. If delivery occurs during a step, the rest of that
+step uses empty power.
+
+### Recon patrol
+
+Recon scenarios can provide ordered map points in `UAVSpec.patrolWaypoints`.
+Core requests a route to the first point, advances on arrival, and cycles
+back after the last point. Coincident points are skipped between legs. A
+single-location patrol holds after arrival. A manual target replaces the
+patrol, a return order takes priority, and reset restores the starting list.
+With an empty list, Recon uses its ordinary scenario target.
+
+`UAVSpec.sensorDuty` is a finite fraction from 0 to 1 and defaults to 0.
+The simulation model uses 100 W plus `40 W * sensorDuty` while powered,
+including on the return leg. Actual battery use and return estimates use
+this power draw. The Recon snapshot exposes the configured duty and the
+zero-based patrol target index while a patrol is active.
+
 ## 7. Geometry Contract
 
 Map coordinates must remain inside map boundaries.
