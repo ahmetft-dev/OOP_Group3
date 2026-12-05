@@ -1,5 +1,7 @@
 #include "core/UAVState.h"
 
+#include <utility>
+
 bool UAVState::hasReturnedHome() const noexcept {
     return returnOrdered && flightMode == FlightMode::Completed;
 }
@@ -10,6 +12,27 @@ bool UAVState::isStopped() const noexcept {
 
 bool UAVState::acceptsSteering() const noexcept {
     return !returnOrdered && flightMode != FlightMode::Completed && flightMode != FlightMode::Emergency;
+}
+
+bool UAVState::canOrderReturnHome() const noexcept {
+    return !returnOrdered && !isStopped();
+}
+
+FlightMode UAVState::previewReturnHome(bool atBase) const noexcept {
+    if (!canOrderReturnHome()) {
+        return flightMode;
+    }
+    return atBase ? FlightMode::Completed : FlightMode::ReturningHome;
+}
+
+std::string_view UAVState::emergencyReason() const noexcept {
+    if (flightMode != FlightMode::Emergency) {
+        return {};
+    }
+    if (!emergencyDetail.empty()) {
+        return emergencyDetail;
+    }
+    return batteryDepleted ? "Battery depleted." : "Emergency flight mode requested.";
 }
 
 void UAVState::changeTarget() noexcept {
@@ -52,14 +75,24 @@ void UAVState::resumeRoute(bool hasRoute) noexcept {
 }
 
 void UAVState::orderReturnHome(bool atBase) noexcept {
-    if (!returnOrdered && !isStopped()) {
-        transitionTo(atBase ? FlightMode::Completed : FlightMode::ReturningHome);
+    if (canOrderReturnHome()) {
+        transitionTo(previewReturnHome(atBase));
         returnOrdered = true;
     }
 }
 
+void UAVState::enterEmergency(std::string reason) noexcept {
+    if (!isStopped()) {
+        emergencyDetail = std::move(reason);
+        transitionTo(FlightMode::Emergency);
+    }
+}
+
 void UAVState::depleteBattery() noexcept {
-    transitionTo(FlightMode::Emergency);
+    if (!isStopped()) {
+        batteryDepleted = true;
+        transitionTo(FlightMode::Emergency);
+    }
 }
 
 void UAVState::requestMode(FlightMode mode) noexcept {

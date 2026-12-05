@@ -42,17 +42,32 @@ private:
         Vec2 missionTarget;
     };
 
+    struct PreparedPath {
+        std::vector<Vec2> waypoints;
+        std::string failureReason;
+    };
+
+    struct ReturnPlan {
+        Vec2 origin;
+        PreparedPath path;
+    };
+
     struct RuntimeUav {
         std::unique_ptr<UAV> uav;
         bool needsPath = true;
         std::optional<ActiveRelayAssignment> relayAssignment = std::nullopt;
+        std::optional<ReturnPlan> returnPlan = std::nullopt;
+        std::optional<ReturnEnergyEstimate> returnEnergy = std::nullopt;
     };
 
     RuntimeUav& findUav(int uavId);
     static void updateTarget(RuntimeUav& aircraft, Vec2 target);
     void beginReturnHome(RuntimeUav& aircraft);
+    void checkReturnAfterMovement(RuntimeUav& aircraft);
     void planPendingPaths();
-    static void installPath(RuntimeUav& aircraft, std::optional<std::vector<Vec2>> path);
+    PreparedPath preparePath(const UAVSnapshot& request, const PathResult& result, bool returningHome) const;
+    static void installPath(RuntimeUav& aircraft, PreparedPath path);
+    bool canReuseReturnPlan(const ReturnPlan& plan, const UAV& uav) const;
     void invalidatePlannedPaths() noexcept;
     bool allowsMovement(Vec2 from, Vec2 to) const;
     void validateNewZoneId(const std::string& id) const;

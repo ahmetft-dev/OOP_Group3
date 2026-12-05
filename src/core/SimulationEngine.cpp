@@ -259,9 +259,8 @@ void SimulationEngine::step(double dt, const std::vector<SteeringCommand>& steer
         UAV& uav = *aircraft.uav;
         const auto command = commandsById.find(uav.getId());
         uav.stepFlight(dt, command == commandsById.end() ? nullptr : command->second, movementCheck);
-        if (uav.needsBatteryReturn()) {
-            beginReturnHome(aircraft);
-        } else if (aircraft.relayAssignment && uav.getFlightMode() == FlightMode::Emergency) {
+        checkReturnAfterMovement(aircraft);
+        if (aircraft.relayAssignment && uav.getFlightMode() == FlightMode::Emergency) {
             aircraft.relayAssignment.reset();
             uav.clearPlannedPath();
             aircraft.needsPath = false;
@@ -307,7 +306,7 @@ bool SimulationEngine::applyPathResult(int plannedMapRevision, const UAVSnapshot
         return false;
     }
 
-    installPath(aircraft, prepareWaypoints(plannedUav, result, initialScenario.map));
+    installPath(aircraft, preparePath(plannedUav, result, uav.hasReturnOrder()));
     return true;
 }
 
@@ -384,72 +383,192 @@ void SimulationEngine::applyRelayAssignments(const std::vector<RelayAssignment>&
 }
 
 void SimulationEngine::planPendingPaths() {
-    if (std::none_of(uavs.begin(), uavs.end(), [this](const RuntimeUav& aircraft) {
-        return aircraft.uav->needsBatteryReturn() ||
-            (pathPlanner && aircraft.needsPath && aircraft.uav->acceptsRoute());
+    if (!pathPlanner && std::none_of(uavs.begin(), uavs.end(), [](const RuntimeUav& aircraft) {
+        return aircraft.uav->needsBatteryReturn();
     })) {
         return;
     }
 
-    WorldSnapshot world = getSnapshot();
+    std::optional<WorldSnapshot> world;
+    const auto plannerWorld = [this, &world]() -> const WorldSnapshot& {
+        if (!world) {
+            world = getSnapshot();
+        }
+        return *world;
+    };
+    const auto plan = [this, &plannerWorld](const UAVSnapshot& request, bool returningHome) {
+        return preparePath(request, pathPlanner(plannerWorld(), request), returningHome);
+    };
+    const auto planHome = [this, &plan](const UAV& uav) {
+        UAVSnapshot request = uav.getSnapshot();
+        request.target = initialScenario.base.position;
+        request.flightMode = uav.previewReturnHome(request.target);
+        request.plannedPath.clear();
+        request.velocity = {};
+        request.speed = 0.0;
+        return plan(request, true);
+    };
+
     struct PendingPath {
         RuntimeUav& aircraft;
-        const UAVSnapshot& request;
-        bool divertHome;
-        bool requestPath;
-        std::optional<std::vector<Vec2>> waypoints;
+        bool divertHome = false;
+        std::optional<ReturnPlan> newReturnPlan = std::nullopt;
+        std::optional<ReturnEnergyEstimate> returnEnergy = std::nullopt;
+        std::optional<PreparedPath> path = std::nullopt;
     };
     std::vector<PendingPath> pending;
+    pending.reserve(uavs.size());
     for (std::size_t i = 0; i < uavs.size(); ++i) {
         auto& aircraft = uavs[i];
-        auto& request = world.uavs[i];
-        const bool divertHome = aircraft.uav->needsBatteryReturn();
-        if (divertHome) {
-            request.target = world.base.position;
-            request.relayAssignedUavId.reset();
-            request.plannedPath.clear();
-            request.velocity = {};
-            request.speed = 0.0;
-            request.flightMode = aircraft.uav->previewReturnHome(request.target);
+        const UAV& uav = *aircraft.uav;
+        if (!uav.acceptsRoute()) {
+            continue;
         }
 
-        const bool needsPath = divertHome ? request.flightMode == FlightMode::ReturningHome :
-            (aircraft.needsPath && aircraft.uav->acceptsRoute());
-        const bool requestPath = pathPlanner && needsPath;
-        if (divertHome || requestPath) {
-            pending.push_back({aircraft, request, divertHome, requestPath, std::nullopt});
+        if (uav.hasReturnOrder()) {
+            if (pathPlanner && aircraft.needsPath) {
+                pending.push_back({aircraft, false, std::nullopt, std::nullopt, planHome(uav)});
+            }
+            continue;
+        }
+
+        auto& next = pending.emplace_back(PendingPath{aircraft});
+        const PreparedPath* returnPath = nullptr;
+        if (samePoint(uav.getPosition(), initialScenario.base.position)) {
+            next.returnEnergy = uav.estimateReturnEnergy({});
+        } else if (pathPlanner) {
+            const auto& cached = aircraft.returnPlan;
+            if (cached && canReuseReturnPlan(*cached, uav)) {
+                returnPath = &cached->path;
+            } else {
+                next.newReturnPlan = ReturnPlan{uav.getPosition(), planHome(uav)};
+                returnPath = &next.newReturnPlan->path;
+            }
+            if (returnPath->failureReason.empty()) {
+                next.returnEnergy = uav.estimateReturnEnergy(returnPath->waypoints);
+            }
+            if (cached && returnPath == &cached->path && !samePoint(cached->origin, uav.getPosition()) &&
+                next.returnEnergy && !uav.hasEnergyForReturn(*next.returnEnergy)) {
+                // A rebased route can be longer. Check from the exact position before rejecting it.
+                next.newReturnPlan = ReturnPlan{uav.getPosition(), planHome(uav)};
+                returnPath = &next.newReturnPlan->path;
+                next.returnEnergy = returnPath->failureReason.empty() ?
+                    uav.estimateReturnEnergy(returnPath->waypoints) : std::nullopt;
+            }
+        }
+
+        next.divertHome = uav.needsBatteryReturn(next.returnEnergy);
+        if (next.divertHome && returnPath) {
+            next.path = *returnPath;
+        } else if (!next.divertHome && pathPlanner && aircraft.needsPath) {
+            next.path = plan(plannerWorld().uavs[i], false);
         }
     }
 
-    // Validate every result before updating any UAV or advancing time.
-    for (auto& path : pending) {
-        if (path.requestPath) {
-            path.waypoints = prepareWaypoints(path.request, pathPlanner(world, path.request), world.map);
+    // Commit estimates and routes only after all planner responses have been validated.
+    for (auto& next : pending) {
+        auto& aircraft = next.aircraft;
+        if (!aircraft.uav->hasReturnOrder()) {
+            if (next.newReturnPlan) {
+                aircraft.returnPlan = std::move(next.newReturnPlan);
+            }
+            aircraft.returnEnergy = next.returnEnergy;
+        }
+        if (next.divertHome) {
+            beginReturnHome(aircraft);
+        }
+        if (next.path) {
+            installPath(aircraft, std::move(*next.path));
         }
     }
-    for (auto& path : pending) {
-        if (path.divertHome) {
-            beginReturnHome(path.aircraft);
-        }
-        if (path.requestPath) {
-            installPath(path.aircraft, std::move(path.waypoints));
-        }
+}
+
+bool SimulationEngine::canReuseReturnPlan(const ReturnPlan& plan, const UAV& uav) const {
+    const double distance = plan.origin.distanceTo(uav.getPosition());
+    if (distance == 0.0) {
+        return true;
     }
+    if (distance >= initialScenario.map.cellSize) {
+        return false;
+    }
+    if (!plan.path.failureReason.empty()) {
+        return !uav.needsBatteryReturn();
+    }
+    return !plan.path.waypoints.empty() && allowsMovement(uav.getPosition(), plan.path.waypoints.front());
 }
 
 void SimulationEngine::beginReturnHome(RuntimeUav& aircraft) {
     aircraft.uav->orderReturnHome(initialScenario.base.position);
     aircraft.relayAssignment.reset();
     aircraft.needsPath = aircraft.uav->acceptsRoute();
+    aircraft.returnPlan.reset();
+    if (!aircraft.needsPath) {
+        aircraft.returnEnergy = aircraft.uav->estimateReturnEnergy({});
+    }
 }
 
-void SimulationEngine::installPath(RuntimeUav& aircraft, std::optional<std::vector<Vec2>> path) {
-    if (path) {
-        aircraft.uav->setPlannedPath(std::move(*path));
-    } else {
-        aircraft.uav->clearPlannedPath();
+void SimulationEngine::checkReturnAfterMovement(RuntimeUav& aircraft) {
+    const UAV& uav = *aircraft.uav;
+    if (!uav.acceptsRoute() || uav.hasReturnOrder()) {
+        return;
     }
+    if (samePoint(uav.getPosition(), initialScenario.base.position)) {
+        aircraft.returnEnergy = uav.estimateReturnEnergy({});
+    } else if (const auto& cached = aircraft.returnPlan;
+               cached && cached->path.failureReason.empty() && canReuseReturnPlan(*cached, uav)) {
+        aircraft.returnEnergy = uav.estimateReturnEnergy(cached->path.waypoints);
+    } else {
+        aircraft.returnEnergy.reset();
+    }
+    if (uav.needsBatteryReturn(aircraft.returnEnergy)) {
+        beginReturnHome(aircraft);
+    }
+}
+
+SimulationEngine::PreparedPath SimulationEngine::preparePath(const UAVSnapshot& request,
+                                                            const PathResult& result,
+                                                            bool returningHome) const {
+    auto waypoints = prepareWaypoints(request, result, initialScenario.map);
+    if (!waypoints) {
+        return {{}, result.reason};
+    }
+    if (returningHome) {
+        Vec2 position = request.position;
+        for (const Vec2 waypoint : *waypoints) {
+            if (!allowsMovement(position, waypoint)) {
+                return {{}, "Return route crosses an obstacle or no-fly zone."};
+            }
+            position = waypoint;
+        }
+    }
+    return {std::move(*waypoints), {}};
+}
+
+void SimulationEngine::installPath(RuntimeUav& aircraft, PreparedPath path) {
+    auto& uav = *aircraft.uav;
     aircraft.needsPath = false;
+    if (!path.failureReason.empty()) {
+        if (uav.hasReturnOrder()) {
+            aircraft.returnEnergy.reset();
+            uav.enterEmergency(std::move(path.failureReason));
+        } else {
+            uav.clearPlannedPath();
+        }
+        return;
+    }
+
+    if (uav.hasReturnOrder()) {
+        aircraft.returnEnergy = uav.estimateReturnEnergy(path.waypoints);
+        if (!aircraft.returnEnergy) {
+            uav.enterEmergency("Return route cannot be flown with the current motion limits.");
+            return;
+        }
+        if (!uav.hasEnergyForReturn(*aircraft.returnEnergy)) {
+            uav.enterEmergency("Insufficient battery energy to follow the return route.");
+            return;
+        }
+    }
+    uav.setPlannedPath(std::move(path.waypoints));
 }
 
 SimulationEngine::RuntimeUav& SimulationEngine::findUav(int uavId) {
@@ -484,6 +603,10 @@ void SimulationEngine::invalidatePlannedPaths() noexcept {
     for (auto& aircraft : uavs) {
         aircraft.uav->clearPlannedPath();
         aircraft.needsPath = aircraft.uav->acceptsRoute();
+        aircraft.returnPlan.reset();
+        if (aircraft.needsPath) {
+            aircraft.returnEnergy.reset();
+        }
     }
 }
 
@@ -506,6 +629,7 @@ WorldSnapshot SimulationEngine::getSnapshot() const {
     snapshot.uavs.reserve(uavs.size());
     for (const auto& aircraft : uavs) {
         UAVSnapshot state = aircraft.uav->getSnapshot();
+        state.returnEnergy = aircraft.returnEnergy;
         if (aircraft.relayAssignment) {
             state.relayAssignedUavId = aircraft.relayAssignment->assignedUavId;
         }

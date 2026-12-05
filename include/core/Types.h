@@ -116,6 +116,11 @@ struct ThreatZone {
 
 // ==================== UAV SNAPSHOT ====================
 
+struct ReturnEnergyEstimate {
+    double requiredWh = 0.0;
+    double reserveWh = 0.0;
+};
+
 struct UAVSnapshot {
     int id = 0;
 
@@ -139,6 +144,8 @@ struct UAVSnapshot {
     double maxSpeed = 0.0;
     double commRange = 0.0;
     std::optional<int> relayAssignedUavId;
+    std::optional<ReturnEnergyEstimate> returnEnergy;
+    std::optional<std::string> emergencyReason;
 };
 
 // ==================== WORLD SNAPSHOT ====================
