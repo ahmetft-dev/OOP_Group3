@@ -1,0 +1,38 @@
+#ifndef NAVIGATION_RUNTIME_H
+#define NAVIGATION_RUNTIME_H
+
+#include "core/SimulationEngine.h"
+#include "navigation/NavigationService.h"
+
+class NavigationRuntime {
+public: 
+    explicit NavigationRuntime(const Scenario& scenario);
+
+    NavigationRuntime(const NavigationRuntime&) = delete;
+    NavigationRuntime& operator=(const NavigationRuntime&) = delete;
+    NavigationRuntime(NavigationRuntime&&) = delete;
+    NavigationRuntime& operator=(NavigationRuntime&&) = delete;
+
+    void start() noexcept;
+    void pause() noexcept;
+    void reset();
+    void step(double dt);
+
+    bool isRunning() const noexcept;
+    WorldSnapshot getSnapshot() const;
+
+    void setTarget(int uavId, Vec2 target);
+    void addThreat(const ThreatZone& threat);
+    void addNoFlyZone(const ZoneSpec& zone);
+    void changeFormation(FormationType formation);
+
+private:
+    void synchronizeMap(const WorldSnapshot& world);
+
+    Scenario initialScenario_;
+    NavigationService navigation_;
+    SimulationEngine engine_;
+    int knownMapRevision_ = 0;
+};
+
+#endif

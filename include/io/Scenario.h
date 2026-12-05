@@ -16,6 +16,8 @@ struct UAVSpec {
     double commRange = 0.0;
 
     Vec2 target;
+    double maxTurnRateRadPerSec = 3.14159265358979323846;
+    double maxAcceleration = 60.0;
 };
 
 struct Scenario {

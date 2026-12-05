@@ -1,0 +1,72 @@
+function(add_navigation_test target source test_name)
+    add_executable(${target} ${source})
+
+    target_link_libraries(${target}
+        PRIVATE aerogrid_navigation
+    )
+
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(${target} PRIVATE
+            -Wall
+            -Wextra
+            -Wpedantic
+            -Werror
+        )
+    endif()
+
+    add_test(NAME ${test_name} COMMAND ${target})
+endfunction()
+
+add_navigation_test(grid_map_test GridMapTest.cpp NavigationGridMapTest)
+add_navigation_test(astar_solver_test AStarSolverTest.cpp NavigationAStarSolverTest)
+add_navigation_test(dynamic_replanner_test DynamicReplannerTest.cpp NavigationDynamicReplannerTest)
+add_navigation_test(boids_calculator_test BoidsCalculatorTest.cpp NavigationBoidsCalculatorTest)
+add_navigation_test(collision_avoidance_test CollisionAvoidanceTest.cpp NavigationCollisionAvoidanceTest)
+add_navigation_test(formation_controller_test FormationControllerTest.cpp NavigationFormationControllerTest)
+add_navigation_test(comm_network_graph_test CommNetworkGraphTest.cpp NavigationCommNetworkGraphTest)
+add_navigation_test(relay_coordinator_test RelayCoordinatorTest.cpp NavigationRelayCoordinatorTest)
+add_navigation_test(navigation_service_test NavigationServiceTest.cpp NavigationServiceTest)
+
+
+add_executable(navigation_core_integration_test
+    NavigationCoreIntegrationTest.cpp
+)
+
+target_link_libraries(navigation_core_integration_test
+    PRIVATE
+        aerogrid_navigation
+        aerogrid_core
+)
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(navigation_core_integration_test PRIVATE
+        -Wall
+        -Wextra
+        -Wpedantic
+        -Werror
+    )
+endif()
+
+add_test(
+    NAME NavigationCoreIntegrationTest
+    COMMAND navigation_core_integration_test
+)
+
+add_executable(navigation_runtime_test
+    NavigationRuntimeTest.cpp
+)
+
+target_link_libraries(navigation_runtime_test
+    PRIVATE aerogrid_navigation_runtime
+)
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(navigation_runtime_test PRIVATE
+        -Wall -Wextra -Wpedantic -Werror
+    )
+endif()
+
+add_test(
+    NAME NavigationRuntimeTest
+    COMMAND navigation_runtime_test
+)

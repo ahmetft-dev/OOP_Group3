@@ -1,0 +1,92 @@
+#include "navigation/NavigationRuntime.h"
+
+#include <cmath>
+#include <stdexcept>
+
+NavigationRuntime::NavigationRuntime(const Scenario& scenario)
+    : initialScenario_(scenario),
+      navigation_(),
+      engine_(scenario, [this](const WorldSnapshot& world, const UAVSnapshot& uav) {
+          synchronizeMap(world);
+          return navigation_.planPath(uav.position, uav.target);
+      }) {
+    navigation_.configureFromScenario(initialScenario_);
+}
+
+void NavigationRuntime::start() noexcept {
+    engine_.start();
+}
+
+void NavigationRuntime::pause() noexcept {
+    engine_.pause();
+}
+
+void NavigationRuntime::reset() {
+    navigation_.configureFromScenario(initialScenario_);
+    engine_.reset();
+    knownMapRevision_ = 0;
+}
+
+bool NavigationRuntime::isRunning() const noexcept {
+    return engine_.isRunning();
+}
+
+WorldSnapshot NavigationRuntime::getSnapshot() const {
+    return engine_.getSnapshot();
+}
+
+void NavigationRuntime::setTarget(int uavId, Vec2 target) {
+    engine_.setTarget(uavId, target);
+}
+
+void NavigationRuntime::addThreat(const ThreatZone& threat) {
+    engine_.addThreat(threat);
+}
+
+void NavigationRuntime::addNoFlyZone(const ZoneSpec& zone) {
+    engine_.addNoFlyZone(zone);
+}
+
+void NavigationRuntime::changeFormation(FormationType formation) {
+    engine_.changeFormation(formation);
+}
+
+void NavigationRuntime::synchronizeMap(const WorldSnapshot& world) {
+    // Implementation for synchronizing the map
+    if(world.mapRevision <= knownMapRevision_) {
+        return;
+    }
+
+    MapChange change;
+    change.mapRevision = world.mapRevision;
+    change.threats = world.threats;
+    change.obstacles = world.obstacles;
+    change.noFlyZones = world.noFlyZones;
+    
+    navigation_.onMapChanged(change);
+    knownMapRevision_ = world.mapRevision;
+}
+
+void NavigationRuntime::step(double dt) {
+    if(!std::isfinite(dt) || dt <= 0.0) {
+        throw std::invalid_argument("Invalid simulation time step");
+    }
+    if (!engine_.isRunning()) {
+        return;
+    }
+
+    const WorldSnapshot before = engine_.getSnapshot();
+    synchronizeMap(before);
+
+    const auto connections = navigation_.analyzeConnections(before);
+    engine_.applyCommStatusUpdates(connections);
+
+    const auto assignments = navigation_.assignRelayTargets(engine_.getSnapshot());
+    engine_.applyRelayAssignments(assignments);
+
+    const auto steering = navigation_.computeSteering(engine_.getSnapshot());
+    engine_.step(dt, steering);
+
+    const WorldSnapshot after = engine_.getSnapshot();
+    engine_.applyCommStatusUpdates(navigation_.analyzeConnections(after));
+}
