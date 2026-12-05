@@ -121,6 +121,12 @@ struct ReturnEnergyEstimate {
     double reserveWh = 0.0;
 };
 
+struct CargoDelivery {
+    double payloadWeightKg = 0.0;
+    Vec2 deliveryPoint;
+    bool delivered = false;
+};
+
 struct UAVSnapshot {
     int id = 0;
 
@@ -146,6 +152,7 @@ struct UAVSnapshot {
     std::optional<int> relayAssignedUavId;
     std::optional<ReturnEnergyEstimate> returnEnergy;
     std::optional<std::string> emergencyReason;
+    std::optional<CargoDelivery> cargo;
 };
 
 // ==================== WORLD SNAPSHOT ====================

@@ -49,6 +49,49 @@ void testProfiles() {
     checkProfile(relay, UAVType::Relay, 98.75);
 }
 
+void testCargoPayloadPowerAndValidation() {
+    UAVSpec spec = exampleSpec(UAVType::Cargo);
+    spec.payloadWeightKg = 3.0;
+    CargoUAV cargo(spec);
+    checkProfile(cargo, UAVType::Cargo, 98.125);
+    const auto carrying = cargo.getSnapshot().cargo;
+    check(carrying && carrying->payloadWeightKg == 3.0 && !carrying->delivered,
+          "Cargo still carries its package before reaching the delivery point.");
+
+    for (const double invalid : {-1.0, std::numeric_limits<double>::quiet_NaN(),
+                                 std::numeric_limits<double>::max()}) {
+        spec.payloadWeightKg = invalid;
+        try {
+            CargoUAV rejected(spec);
+        } catch (const std::invalid_argument&) {
+            continue;
+        }
+        throw std::runtime_error("Cargo must reject invalid payload weights.");
+    }
+}
+
+void testCargoSteeringArrival() {
+    UAVSpec spec = exampleSpec(UAVType::Cargo);
+    spec.payloadWeightKg = 3.0;
+    spec.maxSpeed = 1.0;
+    spec.maxAcceleration = 1.0;
+    spec.target = {11.0, 20.0};
+    CargoUAV cargo(spec);
+    cargo.setPlannedPath({spec.target});
+    cargo.updateWithSteering(3.0, {1.0, 0.0}, false, {});
+    const UAVSnapshot arrived = cargo.getSnapshot();
+    const double usedWh = (2.0 * 300.0 + 240.0) / 3600.0;
+    check(arrived.position.distanceTo(spec.target) == 0.0 && arrived.cargo && arrived.cargo->delivered &&
+          near(arrived.batteryPct, 100.0 - usedWh / 160.0 * 100.0),
+          "Steering arrival should use loaded power until delivery and empty power afterward.");
+
+    spec.target = spec.position;
+    CargoUAV alreadyThere(spec);
+    alreadyThere.setPlannedPath({});
+    check(alreadyThere.getSnapshot().cargo->delivered,
+          "A valid zero-length mission at the drop-off point should deliver immediately.");
+}
+
 void testBatteryDepletion() {
     UAVSpec spec = exampleSpec(UAVType::Recon);
     spec.batteryPct = 0.25;
@@ -91,6 +134,8 @@ void testInvalidPositionPreservesCharge() {
 
 int main() {
     testProfiles();
+    testCargoPayloadPowerAndValidation();
+    testCargoSteeringArrival();
     testBatteryDepletion();
     testInvalidPositionPreservesCharge();
 }

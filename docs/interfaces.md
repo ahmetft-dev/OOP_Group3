@@ -90,6 +90,22 @@ not replacements for missing required JSON fields.
 Base communication range defaults to 250 units.
 An optional JSON base.comm_range can override it.
 
+### Cargo delivery
+
+Cargo scenarios can set `UAVSpec.payloadWeightKg` to a finite, non-negative
+weight in kilograms. The default is zero. The mission target is the delivery
+point. A new mission target updates the point while delivery is pending.
+
+A Cargo snapshot includes `cargo.payloadWeightKg`, `cargo.deliveryPoint`
+and `cargo.delivered`. Completing the mission at the delivery point releases
+the payload once. A return to base carries any remaining payload. Reset
+restores the scenario's package and delivery point.
+
+Cargo uses a simulation power model of 240 W empty plus 20 W per carried
+kilogram. Movement, battery consumption, and return energy estimates use
+the same power draw. If delivery occurs during a step, the rest of that
+step uses empty power.
+
 ## 7. Geometry Contract
 
 Map coordinates must remain inside map boundaries.

@@ -880,6 +880,96 @@ void testSteeringValidationAndReturnPriority() {
           returning.target.x == scenario.base.position.x, "An external command should not override a battery return.");
 }
 
+Scenario cargoScenario() {
+    Scenario scenario;
+    scenario.map = {200.0, 100.0, 10.0};
+    scenario.base.position = {10.0, 20.0};
+    auto spec = drone(21, UAVType::Cargo, {30.0, 20.0});
+    spec.target = {65.0, 20.0};
+    spec.maxSpeed = 1.0;
+    spec.maxAcceleration = 1.0;
+    spec.batteryPct = 100.0;
+    spec.payloadWeightKg = 3.0;
+    scenario.uavs.push_back(spec);
+    return scenario;
+}
+
+PathResult directRoute(const WorldSnapshot&, const UAVSnapshot& request) {
+    return {true, {request.position, request.target}, {}};
+}
+
+void testCargoDeliveryAndUnloadedReturnEstimate() {
+    const Scenario scenario = cargoScenario();
+    SimulationEngine engine(scenario, directRoute);
+    engine.setTarget(21, {64.0, 20.0});
+    check(engine.getSnapshot().uavs.front().cargo->deliveryPoint.x == 64.0,
+          "Retargeting a pending Cargo mission should change the delivery point.");
+    engine.setTarget(21, scenario.uavs.front().target);
+    engine.start();
+    engine.step(40.0);
+
+    const UAVSnapshot delivered = engine.getSnapshot().uavs.front();
+    const double usedWh = (36.0 * 300.0 + 4.0 * 240.0) / 3600.0;
+    check(delivered.cargo && delivered.cargo->delivered && delivered.cargo->payloadWeightKg == 0.0 &&
+          delivered.position.distanceTo(delivered.cargo->deliveryPoint) == 0.0 &&
+          delivered.flightMode == FlightMode::Completed &&
+          near(delivered.batteryPct, 100.0 - usedWh / 160.0 * 100.0),
+          "Cargo should release its payload once at the drop-off point and switch to empty power.");
+
+    engine.step(0.05);
+    const UAVSnapshot unloaded = engine.getSnapshot().uavs.front();
+    check(unloaded.returnEnergy && near(unloaded.returnEnergy->requiredWh, 57.0 * 240.0 / 3600.0),
+          "The return estimate after delivery should use empty power.");
+    engine.setTarget(21, {70.0, 20.0});
+    const UAVSnapshot retargeted = engine.getSnapshot().uavs.front();
+    check(retargeted.cargo && retargeted.cargo->delivered && retargeted.cargo->deliveryPoint.x == 65.0,
+          "A later target should preserve the completed delivery.");
+
+    engine.reset();
+    const UAVSnapshot reset = engine.getSnapshot().uavs.front();
+    check(reset.cargo && !reset.cargo->delivered && reset.cargo->payloadWeightKg == 3.0,
+          "Reset should restore the scenario's original payload.");
+}
+
+void testCargoPayloadAffectsReturnDecision() {
+    Scenario loadedScenario = cargoScenario();
+    loadedScenario.uavs.front().batteryPct = 20.95;
+    Scenario emptyScenario = loadedScenario;
+    emptyScenario.uavs.front().payloadWeightKg = 0.0;
+    SimulationEngine loadedEngine(loadedScenario, directRoute);
+    SimulationEngine emptyEngine(emptyScenario, directRoute);
+    loadedEngine.start();
+    emptyEngine.start();
+    loadedEngine.step(0.05);
+    emptyEngine.step(0.05);
+    const UAVSnapshot loaded = loadedEngine.getSnapshot().uavs.front();
+    const UAVSnapshot empty = emptyEngine.getSnapshot().uavs.front();
+    const double loadedReturnWh = 22.0 * 300.0 / 3600.0;
+    check(loaded.returnEnergy && empty.returnEnergy &&
+          near(loaded.returnEnergy->requiredWh, loadedReturnWh) &&
+          loaded.returnEnergy->requiredWh > empty.returnEnergy->requiredWh &&
+          loaded.returnEnergy->reserveWh == empty.returnEnergy->reserveWh &&
+          loaded.flightMode == FlightMode::ReturningHome && empty.flightMode == FlightMode::FollowingRoute,
+          "The same charge should trigger an earlier return when carrying cargo.");
+
+    loadedEngine.step(22.0);
+    const UAVSnapshot returned = loadedEngine.getSnapshot().uavs.front();
+    check(returned.flightMode == FlightMode::Completed && returned.cargo && !returned.cargo->delivered &&
+          returned.cargo->payloadWeightKg == 3.0 && returned.cargo->deliveryPoint.x == 65.0 &&
+          near(returned.batteryPct, 20.95 - loadedReturnWh / 160.0 * 100.0),
+          "Returning home should keep an undelivered payload and use the loaded estimate's energy.");
+
+    loadedScenario.uavs.front().batteryPct = 1.0;
+    SimulationEngine insufficient(loadedScenario, directRoute);
+    insufficient.start();
+    insufficient.step(0.05);
+    const UAVSnapshot emergency = insufficient.getSnapshot().uavs.front();
+    check(emergency.flightMode == FlightMode::Emergency && emergency.returnEnergy &&
+          near(emergency.returnEnergy->requiredWh, loadedReturnWh) && emergency.cargo &&
+          emergency.cargo->payloadWeightKg == 3.0 && !emergency.cargo->delivered,
+          "A return that requires more energy with cargo than the battery holds should enter Emergency.");
+}
+
 } // namespace
 
 int main() {
@@ -907,4 +997,6 @@ int main() {
     testMovementConstraints();
     testTurnAwayFromBoundary();
     testSteeringValidationAndReturnPriority();
+    testCargoDeliveryAndUnloadedReturnEstimate();
+    testCargoPayloadAffectsReturnDecision();
 }
