@@ -423,6 +423,12 @@ assignment. Low-battery return takes priority and clears the assignment.
 The engine rejects invalid batches before changing any Relay. Applying an
 assignment leaves the UAVs' communication states unchanged.
 
+The Relay power model uses 150 W plus 50 W during an active assignment.
+An active assignment affects battery use and the preliminary return energy
+estimate used to check the reserve. Ordering a return clears the assignment,
+so Core budgets and flies the accepted return route at 150 W. Relay power
+depends on the assignment independently of communication status.
+
 Only the engine applies communication status updates
 and relay assignments to UAV objects.
 

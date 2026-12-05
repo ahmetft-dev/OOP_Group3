@@ -1068,6 +1068,107 @@ void testReconSensorDutyAffectsReturn() {
           "The actual return should use the estimated sensor-inclusive energy and end at base.");
 }
 
+Scenario relayEnergyScenario() {
+    Scenario scenario;
+    scenario.map = {100.0, 100.0, 10.0};
+    scenario.base.position = {10.0, 20.0};
+    auto relay = drone(63, UAVType::Relay, {30.0, 20.0});
+    relay.target = relay.position;
+    relay.maxSpeed = 1.0;
+    relay.maxAcceleration = 1.0;
+    relay.batteryPct = 100.0;
+    auto client = drone(21, UAVType::Recon, {70.0, 20.0});
+    client.target = client.position;
+    scenario.uavs = {relay, client};
+    return scenario;
+}
+
+void testRelayAssignmentEnergy() {
+    const Scenario scenario = relayEnergyScenario();
+    int returnRequests = 0;
+    SimulationEngine engine(scenario, [&](const WorldSnapshot& world, const UAVSnapshot& request) {
+        if (request.id == 63 && request.flightMode == FlightMode::ReturningHome) {
+            ++returnRequests;
+        }
+        return directRoute(world, request);
+    });
+    const Vec2 relayPosition = scenario.uavs.front().position;
+    const RelayAssignment assignment{63, 21, relayPosition};
+    expectException<std::out_of_range>([&] {
+        engine.applyRelayAssignments({assignment, {99, 21, relayPosition}});
+    });
+    engine.applyCommStatusUpdates({{63, CommStatus::Connected}});
+    engine.start();
+    engine.step(36.0);
+
+    const UAVSnapshot idle = engine.getSnapshot().uavs.front();
+    const double idleDebitPct = (36.0 * 150.0 / 3600.0) / 120.0 * 100.0;
+    const double idleReturnWh = 22.0 * 150.0 / 3600.0;
+    check(!idle.relayAssignedUavId && near(idle.batteryPct, 100.0 - idleDebitPct) &&
+          idle.returnEnergy && near(idle.returnEnergy->requiredWh, idleReturnWh),
+          "A connected Relay without an accepted assignment should use base power.");
+
+    engine.applyCommStatusUpdates({{63, CommStatus::Disconnected}});
+    engine.applyRelayAssignments({assignment});
+    engine.step(36.0);
+    const UAVSnapshot active = engine.getSnapshot().uavs.front();
+    const double activeDebitPct = (36.0 * 200.0 / 3600.0) / 120.0 * 100.0;
+    const double activeReturnWh = 22.0 * 200.0 / 3600.0;
+    check(active.relayAssignedUavId == 21 && near(active.batteryPct, idle.batteryPct - activeDebitPct) &&
+          active.returnEnergy && near(active.returnEnergy->requiredWh, activeReturnWh),
+          "An active Relay assignment should increase battery use and the return estimate.");
+
+    engine.applyRelayAssignments({{63, std::nullopt, std::nullopt}});
+    check(!engine.getSnapshot().uavs.front().returnEnergy,
+          "Cancelling an assignment should invalidate its higher-power estimate.");
+    engine.step(36.0);
+    const UAVSnapshot cancelled = engine.getSnapshot().uavs.front();
+    check(!cancelled.relayAssignedUavId && near(cancelled.batteryPct, active.batteryPct - idleDebitPct) &&
+          cancelled.returnEnergy && near(cancelled.returnEnergy->requiredWh, idleReturnWh) &&
+          returnRequests == 1,
+          "Cancellation should restore base power while keeping the reusable return route.");
+
+    engine.applyRelayAssignments({assignment});
+    engine.setTarget(63, relayPosition);
+    engine.step(36.0);
+    check(near(engine.getSnapshot().uavs.front().batteryPct, cancelled.batteryPct - idleDebitPct),
+          "A manual target should end the assignment's power draw.");
+
+    engine.applyRelayAssignments({assignment});
+    engine.reset();
+    engine.start();
+    engine.step(36.0);
+    check(near(engine.getSnapshot().uavs.front().batteryPct, 100.0 - idleDebitPct),
+          "Reset should restore base power.");
+}
+
+void testRelayAssignmentAffectsReturnDecision() {
+    Scenario scenario = relayEnergyScenario();
+    scenario.uavs.front().batteryPct = 20.9;
+    SimulationEngine idleEngine(scenario, directRoute);
+    SimulationEngine activeEngine(scenario, directRoute);
+    activeEngine.applyRelayAssignments({{63, 21, scenario.uavs.front().position}});
+
+    idleEngine.start();
+    activeEngine.start();
+    idleEngine.step(0.05);
+    activeEngine.step(0.05);
+    const UAVSnapshot idle = idleEngine.getSnapshot().uavs.front();
+    const UAVSnapshot returning = activeEngine.getSnapshot().uavs.front();
+    const double returnWh = 22.0 * 150.0 / 3600.0;
+    check(idle.flightMode == FlightMode::Completed && returning.flightMode == FlightMode::ReturningHome &&
+          !returning.relayAssignedUavId && returning.returnEnergy &&
+          near(returning.returnEnergy->requiredWh, returnWh),
+          "Active service should trigger return sooner, then budget the route at base power.");
+
+    activeEngine.step(22.0);
+    const UAVSnapshot landed = activeEngine.getSnapshot().uavs.front();
+    check(landed.flightMode == FlightMode::Completed &&
+          landed.position.distanceTo(scenario.base.position) == 0.0 &&
+          near(landed.batteryPct, 20.9 - returnWh / 120.0 * 100.0),
+          "The ordered return should consume the base-power estimate after releasing the assignment.");
+}
+
 } // namespace
 
 int main() {
@@ -1099,4 +1200,6 @@ int main() {
     testCargoPayloadAffectsReturnDecision();
     testReconPatrolSequence();
     testReconSensorDutyAffectsReturn();
+    testRelayAssignmentEnergy();
+    testRelayAssignmentAffectsReturnDecision();
 }
