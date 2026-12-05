@@ -27,7 +27,9 @@ public:
     Vec2 getGpsPosition() const;
     Vec2 getTarget() const noexcept;
     FlightMode getFlightMode() const noexcept;
-    bool needsBatteryReturn() const;
+    bool needsBatteryReturn(const std::optional<ReturnEnergyEstimate>& estimate = std::nullopt) const;
+    std::optional<ReturnEnergyEstimate> estimateReturnEnergy(const std::vector<Vec2>& waypoints) const noexcept;
+    bool hasEnergyForReturn(const ReturnEnergyEstimate& estimate) const noexcept;
     bool hasReturnOrder() const noexcept;
     bool acceptsRoute() const noexcept;
     FlightMode previewReturnHome(Vec2 base) const noexcept;
@@ -39,6 +41,7 @@ public:
     void setFlightMode(FlightMode newMode) noexcept;
     void setCommStatus(CommStatus newStatus) noexcept;
     void orderReturnHome(Vec2 base);
+    void enterEmergency(std::string reason) noexcept;
 
 protected:
     UAV(const UAVSpec& spec, double batteryCapacityWh, double powerDrawWatts = 0.0);

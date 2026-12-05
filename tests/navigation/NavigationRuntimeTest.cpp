@@ -151,6 +151,30 @@ void testRelayLifecycle() {
           "Reset clears communication status");
 }
 
+void testReturnRouteBecomesUnavailable() {
+    Scenario scenario;
+    scenario.map = {100.0, 100.0, 10.0};
+    scenario.base.position = {15.0, 45.0};
+    UAVSpec spec = makeUav(1, UAVType::Recon, {85.0, 45.0}, {85.0, 65.0});
+    spec.batteryPct = 19.0;
+    scenario.uavs.push_back(spec);
+
+    NavigationRuntime runtime(scenario);
+    runtime.start();
+    runtime.step(0.05);
+    const UAVSnapshot returning = runtime.getSnapshot().uavs.front();
+    check(returning.flightMode == FlightMode::ReturningHome && returning.returnEnergy &&
+          !returning.plannedPath.empty(), "Runtime plans and budgets an available return route");
+
+    runtime.addNoFlyZone({"barrier", ZoneShape::Rectangle, {45.0, 0.0}, 10.0, 100.0, 0.0});
+    runtime.step(0.05);
+    const UAVSnapshot stopped = runtime.getSnapshot().uavs.front();
+    check(stopped.flightMode == FlightMode::Emergency && stopped.emergencyReason &&
+          !stopped.emergencyReason->empty() && stopped.plannedPath.empty() &&
+          stopped.speed == 0.0 && stopped.position.distanceTo(returning.position) == 0.0,
+          "Runtime reports an unreachable base after the map changes");
+}
+
 void testCollisionAvoidance() {
     Scenario scenario;
     scenario.map = {300.0, 200.0, 10.0};
@@ -254,6 +278,7 @@ int main() {
     try {
         testLifecycleAndReplanning();
         testRelayLifecycle();
+        testReturnRouteBecomesUnavailable();
         testCollisionAvoidance();
         testExternalCommands();
 

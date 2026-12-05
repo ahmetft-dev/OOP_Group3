@@ -43,7 +43,8 @@ void testRouteAndReplanning() {
     navigation.configureFromScenario(scenario);
 
     int knownRevision = 0;
-    int planningCalls = 0;
+    int missionPlanningCalls = 0;
+    int returnPlanningCalls = 0;
 
     SimulationEngine engine(scenario, [&](const WorldSnapshot& world, const UAVSnapshot& uav) {
         if (world.mapRevision > knownRevision) {
@@ -56,7 +57,11 @@ void testRouteAndReplanning() {
             knownRevision = world.mapRevision;
         }
 
-        ++planningCalls;
+        if (uav.flightMode == FlightMode::ReturningHome) {
+            ++returnPlanningCalls;
+        } else {
+            ++missionPlanningCalls;
+        }
         return navigation.planPath(uav.position, uav.target);
     });
 
@@ -65,8 +70,10 @@ void testRouteAndReplanning() {
 
     const auto first = engine.getSnapshot();
 
-    check(planningCalls == 1, "Core requests initial A* route");
+    check(missionPlanningCalls == 1 && returnPlanningCalls == 1,
+          "Core requests the initial A* mission route and return assessment");
     check(!first.uavs[0].plannedPath.empty(), "Core stores remaining waypoints");
+    check(first.uavs[0].returnEnergy.has_value(), "Core estimates energy from the A* return route");
 
     const Vec2 initialPosition = scenario.uavs[0].position;
     Vec2 currentPosition = first.uavs[0].position;
@@ -75,7 +82,8 @@ void testRouteAndReplanning() {
         currentPosition = engine.getSnapshot().uavs[0].position;
     }
     check(currentPosition.distanceTo(initialPosition) > 0.0, "UAV moves after turning toward the route");
-    check(planningCalls == 1, "Turning toward a waypoint does not request a new route");
+    check(missionPlanningCalls == 1 && returnPlanningCalls == 1,
+          "Core reuses the mission route and nearby return assessment");
 
     ZoneSpec zone;
     zone.id = "new-no-fly";
@@ -91,7 +99,8 @@ void testRouteAndReplanning() {
 
     check(updated.mapRevision == 1, "Core increments map revision");
     check(knownRevision == 1, "Navigation receives new map");
-    check(planningCalls == 2, "Core requests a replacement route");
+    check(missionPlanningCalls == 2 && returnPlanningCalls == 2,
+          "Core requests a replacement mission route and return assessment");
     check(!updated.uavs[0].plannedPath.empty(), "Replacement route is installed");
     check(navigation.planPath(updated.uavs[0].position, updated.uavs[0].target).success,
           "Updated map remains routable");

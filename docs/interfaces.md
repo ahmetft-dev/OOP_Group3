@@ -272,22 +272,39 @@ It only reads the supplied snapshots and does not call back into the engine.
 
 The first running step requests the initial routes. A changed target requests
 one route, a map revision requests all routes, and reset schedules the initial
-routes again. Each batch uses the same snapshot before movement. A result
-with no route is only retried after a new request. The scenario-only
-constructor still accepts externally planned routes via `applyPathResult`.
+routes again. Each batch uses the same world snapshot before movement.
+For a return assessment, the separate UAV request uses the base as its
+target and `ReturningHome` as its projected mode. Core validates the batch
+before applying any route or return decision. The scenario-only constructor
+accepts externally planned routes via `applyPathResult`.
 
 ### Low-battery return
 
-At the start and end of each running step, Core checks the Battery reserve
-threshold (20 percent). A UAV with remaining charge at or below the threshold
-cancels its mission route and sets its target to the scenario base. Its mode
-is ReturningHome while it waits for a route and while it follows that route.
+Core estimates the time to fly the validated return route, including turns,
+acceleration and braking at each waypoint. Required Wh is simulated power
+in watts multiplied by route time in seconds and divided by 3600. The
+reserve is 20 percent of battery capacity.
 
-If no valid route to the base is available, the UAV stays in place. A depleted
-battery sets Emergency before arrival. At the base the return completes and
-the UAV stops consuming power. Reset restores the scenario and clears the
-return order. Mission targets cannot override a return order, including after
-arrival at the base.
+When remaining energy reaches required Wh plus reserve Wh, Core cancels
+the mission route and requests a return. Without a usable estimate, the
+reserve alone triggers the return. During a mission, Core reuses a nearby
+return route while the UAV can safely join it and the map revision is
+current. The returned estimate is recalculated from the current position
+and heading while that route is reusable.
+
+`UAVSnapshot.returnEnergy` contains the estimated `requiredWh` and
+`reserveWh` when a route can be assessed. During a return it shows the
+estimate from the latest accepted plan. The reserve sets the diversion
+threshold. Available energy only needs to cover the route itself to fly
+an ordered return.
+
+A UAV awaiting an external result stays in `ReturningHome`. A confirmed
+unavailable route or insufficient energy for an ordered return sets
+`Emergency`, clears the route, and stops the UAV. The snapshot's
+`emergencyReason` includes the planner's failure message when it supplies
+one. Battery depletion before arrival also sets `Emergency`. Arrival at
+base completes the return and ends power consumption. Reset restores the
+scenario and clears the return order and diagnostic state.
 
 ## 12. Steering Contract
 

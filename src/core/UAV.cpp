@@ -5,12 +5,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
 namespace {
 
 constexpr double secondsPerHour = 3600.0;
+constexpr double returnReserveRatio = 0.20;
 constexpr double twoPi = 6.28318530717958647692;
 constexpr double headingTolerance = 1e-12;
 
@@ -239,7 +241,9 @@ void UAV::updateAlongPath(double dt, const MovementCheck& allowsMovement) {
         position = nextPosition;
         pathVelocity = direction * step.travel.speed;
         remainingTime -= step.elapsed;
-        if (step.arrived) {
+        // The position can round to the waypoint at the end of a braking step.
+        if (step.arrived || position.distanceTo(waypoint) == 0.0) {
+            pathVelocity = {};
             ++reached;
         } else {
             break;
@@ -336,6 +340,10 @@ UAVSnapshot UAV::getSnapshot() const {
     snapshot.target = target;
     snapshot.maxSpeed = maxSpeed;
     snapshot.commRange = transceiver.getRange();
+    const auto emergencyReason = flightState.emergencyReason();
+    if (!emergencyReason.empty()) {
+        snapshot.emergencyReason.emplace(emergencyReason);
+    }
     return snapshot;
 }
 
@@ -351,8 +359,48 @@ FlightMode UAV::getFlightMode() const noexcept {
     return flightState.mode();
 }
 
-bool UAV::needsBatteryReturn() const {
-    return !flightState.hasReturnOrder() && !flightState.isStopped() && battery.isLow();
+bool UAV::needsBatteryReturn(const std::optional<ReturnEnergyEstimate>& estimate) const {
+    const double budgetWh = estimate ? estimate->requiredWh + estimate->reserveWh :
+        battery.getCapacityWh() * returnReserveRatio;
+    return acceptsRoute() && !hasReturnOrder() && battery.remainingEnergyWh() <= budgetWh;
+}
+
+std::optional<ReturnEnergyEstimate> UAV::estimateReturnEnergy(const std::vector<Vec2>& waypoints) const noexcept {
+    // Installing a route resets velocity. Each waypoint leg starts and ends at rest.
+    double seconds = 0.0;
+    auto position = getPosition();
+    double heading = headingRad;
+    for (const Vec2 waypoint : waypoints) {
+        const Vec2 offset = waypoint - position;
+        const double distance = offset.length();
+        if (distance == 0.0) {
+            continue;
+        }
+        if (maxSpeed == 0.0 || !std::isfinite(distance)) {
+            return std::nullopt;
+        }
+        const double nextHeading = std::atan2(offset.y / distance, offset.x / distance);
+        const double turn = std::abs(headingDifference(heading, nextHeading));
+        if (turn > headingTolerance) {
+            seconds += turn / maxTurnRateRadPerSec;
+        }
+        seconds += advanceToWaypoint(distance, 0.0, maxSpeed, maxAcceleration,
+                                     std::numeric_limits<double>::infinity()).elapsed;
+        position = waypoint;
+        heading = nextHeading;
+    }
+    const double requiredWh = seconds * powerWhPerSecond;
+    if (!std::isfinite(seconds) || !std::isfinite(requiredWh)) {
+        return std::nullopt;
+    }
+    return ReturnEnergyEstimate{requiredWh, battery.getCapacityWh() * returnReserveRatio};
+}
+
+bool UAV::hasEnergyForReturn(const ReturnEnergyEstimate& estimate) const noexcept {
+    const double availableWh = battery.remainingEnergyWh();
+    const double tolerance = std::numeric_limits<double>::epsilon() *
+        std::max(availableWh, estimate.requiredWh) * 8.0;
+    return estimate.requiredWh - availableWh <= tolerance;
 }
 
 bool UAV::hasReturnOrder() const noexcept {
@@ -364,9 +412,7 @@ bool UAV::acceptsRoute() const noexcept {
 }
 
 FlightMode UAV::previewReturnHome(Vec2 base) const noexcept {
-    UAVState preview = flightState;
-    preview.orderReturnHome(getPosition().distanceTo(base) == 0.0);
-    return preview.mode();
+    return flightState.previewReturnHome(getPosition().distanceTo(base) == 0.0);
 }
 
 Vec2 UAV::limitVelocity(Vec2 desiredVelocity) const {
@@ -460,6 +506,13 @@ void UAV::orderReturnHome(Vec2 base) {
         discardPath();
         target = base;
         flightState.orderReturnHome(getPosition().distanceTo(base) == 0.0);
+    }
+}
+
+void UAV::enterEmergency(std::string reason) noexcept {
+    flightState.enterEmergency(std::move(reason));
+    if (flightState.mode() == FlightMode::Emergency) {
+        discardPath();
     }
 }
 
