@@ -47,6 +47,8 @@ private:
     GpsSensor gps;
     CommTransceiver transceiver;
     double maxSpeed;
+    double maxTurnRateRadPerSec;
+    double maxAcceleration;
     Vec2 target;
     Vec2 velocity;
     double headingRad = 0.0;

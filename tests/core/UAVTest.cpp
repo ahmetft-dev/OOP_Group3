@@ -10,6 +10,9 @@ namespace {
 
 static_assert(std::is_abstract_v<UAV>);
 
+constexpr double pi = 3.14159265358979323846;
+constexpr double degreesToRadians = pi / 180.0;
+
 class TestUAV final : public UAV {
 public:
     explicit TestUAV(const UAVSpec& spec) : UAV(spec, 100.0) {}
@@ -89,6 +92,94 @@ void testMovementAndSnapshot() {
           "A stopped UAV should retain its last heading.");
 }
 
+void testShortestTurnAcrossPi() {
+    const auto direction = [](double heading) { return Vec2{std::cos(heading), std::sin(heading)}; };
+    const auto clearSegment = [](Vec2, Vec2) { return true; };
+    constexpr double step = 0.25;
+    for (const double sign : {1.0, -1.0}) {
+        const double initialHeading = sign * 179.0 * degreesToRadians;
+        const double desiredHeading = -sign * 176.0 * degreesToRadians;
+        const double expectedHeading = -sign * 179.0 * degreesToRadians;
+        UAVSpec spec = exampleSpec();
+        spec.maxTurnRateRadPerSec = 8.0 * degreesToRadians;
+        const Vec2 waypoint = spec.position + direction(desiredHeading) * 5.0;
+
+        TestUAV following(spec);
+        following.setVelocity(direction(initialHeading));
+        following.setPlannedPath({waypoint});
+        following.updateAlongPath(step, clearSegment);
+        check(near(following.getSnapshot().headingRad, expectedHeading),
+              "Waypoint following should cross the angular seam by the shorter limited turn.");
+
+        TestUAV steered(spec);
+        steered.setVelocity(direction(initialHeading));
+        steered.updateWithSteering(step, direction(desiredHeading), false, clearSegment);
+        check(near(steered.getSnapshot().headingRad, expectedHeading),
+              "Steering should cross the angular seam by the shorter limited turn.");
+    }
+}
+
+void testSteeringAcceleratesAndBrakes() {
+    UAVSpec spec = exampleSpec();
+    spec.maxAcceleration = 4.0;
+    TestUAV uav(spec);
+    const auto clearSegment = [](Vec2, Vec2) { return true; };
+
+    uav.updateWithSteering(0.25, {spec.maxSpeed, 0.0}, false, clearSegment);
+    const UAVSnapshot accelerating = uav.getSnapshot();
+    check(near(accelerating.speed, 1.0) && near(accelerating.position.x, spec.position.x + 0.125),
+          "Steering should integrate motion while accelerating to the per-step speed limit.");
+
+    uav.updateWithSteering(0.5, {}, false, clearSegment);
+    const UAVSnapshot stopped = uav.getSnapshot();
+    check(near(stopped.speed, 0.0) && near(stopped.position.x, spec.position.x + 0.25),
+          "Steering should brake to a stop and stay in place for the rest of the step.");
+}
+
+void testAccelerationAndWaypointArrival() {
+    UAVSpec spec = exampleSpec();
+    spec.maxAcceleration = 4.0;
+    const Vec2 waypoint{spec.position.x + 1.5, spec.position.y};
+    const auto clearSegment = [](Vec2, Vec2) { return true; };
+    constexpr double step = 0.05;
+    constexpr double tolerance = 1e-9;
+
+    for (const bool useSteering : {false, true}) {
+        TestUAV uav(spec);
+        uav.setPlannedPath({spec.position, waypoint, waypoint});
+        UAVSnapshot previous = uav.getSnapshot();
+        for (int i = 0; i < 100 && previous.flightMode != FlightMode::Completed; ++i) {
+            if (useSteering) {
+                uav.updateWithSteering(step, {spec.maxSpeed, 0.0}, false, clearSegment);
+            } else {
+                uav.updateAlongPath(step, clearSegment);
+            }
+            const UAVSnapshot current = uav.getSnapshot();
+            check(current.position.x >= previous.position.x && current.position.x <= waypoint.x,
+                  "Movement should progress toward the waypoint without passing it.");
+            check(std::abs(current.speed - previous.speed) <= spec.maxAcceleration * step + tolerance,
+                  "Acceleration and braking should stay within the per-step limit.");
+            previous = current;
+        }
+        check(near(previous.position.x, waypoint.x) && near(previous.position.y, waypoint.y) &&
+              previous.speed == 0.0 && previous.flightMode == FlightMode::Completed &&
+              previous.plannedPath.empty(), "The UAV should stop exactly at the final waypoint.");
+
+        TestUAV fastApproach(spec);
+        fastApproach.setPlannedPath({waypoint});
+        fastApproach.setVelocity({spec.maxSpeed, 0.0});
+        if (useSteering) {
+            fastApproach.updateWithSteering(0.25, {spec.maxSpeed, 0.0}, false, clearSegment);
+        } else {
+            fastApproach.updateAlongPath(0.25, clearSegment);
+        }
+        const UAVSnapshot arrived = fastApproach.getSnapshot();
+        check(arrived.position.distanceTo(waypoint) == 0.0 && arrived.speed == 0.0 &&
+              arrived.flightMode == FlightMode::Completed,
+              "The waypoint should stop a fast approach even when the braking distance is too long.");
+    }
+}
+
 void testPathAndInvalidInput() {
     TestUAV uav(exampleSpec());
     uav.setPlannedPath({{25.0, 30.0}, {50.0, 40.0}});
@@ -117,11 +208,22 @@ void testPathAndInvalidInput() {
     UAVSpec invalid = exampleSpec();
     invalid.maxSpeed = -1.0;
     expectInvalidArgument([&] { TestUAV rejected(invalid); });
+
+    invalid = exampleSpec();
+    invalid.maxTurnRateRadPerSec = 0.0;
+    expectInvalidArgument([&] { TestUAV rejected(invalid); });
+
+    invalid = exampleSpec();
+    invalid.maxAcceleration = std::numeric_limits<double>::infinity();
+    expectInvalidArgument([&] { TestUAV rejected(invalid); });
 }
 
 } // namespace
 
 int main() {
     testMovementAndSnapshot();
+    testShortestTurnAcrossPi();
+    testSteeringAcceleratesAndBrakes();
+    testAccelerationAndWaypointArrival();
     testPathAndInvalidInput();
 }
