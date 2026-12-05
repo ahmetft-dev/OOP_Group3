@@ -1,5 +1,7 @@
+#include "core/FlightBehavior.h"
 #include "core/UAV.h"
 #include "io/Scenario.h"
+#include "navigation/NavigationTypes.h"
 
 #include <cmath>
 #include <limits>
@@ -9,6 +11,7 @@
 namespace {
 
 static_assert(std::is_abstract_v<UAV>);
+static_assert(std::is_abstract_v<FlightBehavior>);
 
 constexpr double pi = 3.14159265358979323846;
 constexpr double degreesToRadians = pi / 180.0;
@@ -66,11 +69,11 @@ void testMovementAndSnapshot() {
     check(near(initial.target.x, 50.0) && near(initial.target.y, 40.0),
           "Snapshot should expose the initial target.");
 
+    uav.setPlannedPath({initial.target});
     uav.setVelocity({12.0, 16.0});
     SimEntity& entity = uav;
     entity.update(0.5);
     uav.consumeEnergyWh(5.0);
-    uav.setFlightMode(FlightMode::FollowingRoute);
     uav.setCommStatus(CommStatus::Relayed);
 
     const UAVSnapshot moving = uav.getSnapshot();
@@ -218,6 +221,29 @@ void testPathAndInvalidInput() {
     expectInvalidArgument([&] { TestUAV rejected(invalid); });
 }
 
+void testFlightBehaviorMotionRequests() {
+    const PatrolBehavior patrol;
+    const EvadeBehavior evade;
+    const ReturnToBaseBehavior returning;
+    const SteeringCommand steering{7, {3.0, 4.0}, true};
+
+    check(patrol.computeDesiredMotion(nullptr).kind == FlightMotionKind::FollowRoute,
+          "Patrol should follow its route when there is no steering command.");
+    const FlightMotion patrolMotion = patrol.computeDesiredMotion(&steering);
+    check(patrolMotion.kind == FlightMotionKind::Steer &&
+          patrolMotion.desiredVelocity.distanceTo(steering.desiredVelocity) == 0.0,
+          "Patrol should honor a steering velocity without selecting avoidance itself.");
+
+    const FlightMotion avoidanceMotion = evade.computeDesiredMotion(&steering);
+    check(avoidanceMotion.kind == FlightMotionKind::Evade &&
+          avoidanceMotion.desiredVelocity.distanceTo(steering.desiredVelocity) == 0.0 &&
+          evade.computeDesiredMotion(nullptr).kind == FlightMotionKind::FollowRoute,
+          "Avoidance should use the commanded velocity and fall back to the route without a command.");
+
+    check(returning.computeDesiredMotion(&steering).kind == FlightMotionKind::FollowRoute,
+          "Return-to-base should follow the route regardless of steering.");
+}
+
 } // namespace
 
 int main() {
@@ -226,4 +252,5 @@ int main() {
     testSteeringAcceleratesAndBrakes();
     testAccelerationAndWaypointArrival();
     testPathAndInvalidInput();
+    testFlightBehaviorMotionRequests();
 }

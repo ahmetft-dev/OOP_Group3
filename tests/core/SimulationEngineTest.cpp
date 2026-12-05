@@ -250,6 +250,26 @@ void testBatteryLimitOnPath() {
           stopped.flightMode == FlightMode::Emergency, "A depleted UAV should stop partway along its route.");
 }
 
+void testEmergencyRemainsStopped() {
+    Scenario scenario = makeScenario();
+    scenario.uavs[0].batteryPct = 0.0;
+    SimulationEngine engine(scenario);
+    engine.start();
+    engine.step(0.05, {{21, {24.0, 0.0}, false}});
+    const UAVSnapshot initial = engine.getSnapshot().uavs[0];
+    check(initial.flightMode == FlightMode::Emergency && initial.speed == 0.0,
+          "A UAV with no charge should enter Emergency and ignore steering.");
+
+    const WorldSnapshot world = engine.getSnapshot();
+    check(!engine.applyPathResult(world.mapRevision, world.uavs[0], {true, {initial.position, initial.target}, {}}),
+          "An Emergency UAV should reject a route result.");
+    engine.step(0.05, {{21, {24.0, 0.0}, true}});
+    const UAVSnapshot stopped = engine.getSnapshot().uavs[0];
+    check(stopped.flightMode == FlightMode::Emergency && stopped.speed == 0.0 &&
+          stopped.position.distanceTo(initial.position) == 0.0,
+          "An Emergency UAV should remain stopped after a route result and avoidance command.");
+}
+
 void testLowBatteryReturnDuringMission() {
     Scenario scenario = makeScenario();
     scenario.uavs[0].batteryPct = 20.01;
@@ -298,6 +318,29 @@ void testLowBatteryReturnDuringMission() {
           "Reset should restore the original mission and charge.");
 }
 
+void testReturnArrivesOnLastEnergy() {
+    Scenario scenario = makeScenario();
+    // This route takes 36 seconds at speed 1 with one second each for acceleration and braking.
+    scenario.base.position = {55.0, 20.0};
+    scenario.uavs[0].batteryPct = 1.0;
+    scenario.uavs[0].maxSpeed = 1.0;
+    scenario.uavs[0].maxAcceleration = 1.0;
+    SimulationEngine engine(scenario, [](const WorldSnapshot&, const UAVSnapshot& request) {
+        return PathResult{true, {request.position, request.target}, {}};
+    });
+    engine.start();
+    engine.step(40.0);
+    const UAVSnapshot arrived = engine.getSnapshot().uavs[0];
+    check(arrived.position.distanceTo(scenario.base.position) == 0.0 && arrived.batteryPct == 0.0 &&
+          arrived.speed == 0.0 && arrived.flightMode == FlightMode::Completed,
+          "Reaching the base on the last available energy should complete the return.");
+
+    engine.step(0.05, {{21, {24.0, 0.0}, true}});
+    check(engine.getSnapshot().uavs[0].flightMode == FlightMode::Completed,
+          "A parked UAV should remain completed after depleting its battery at base.");
+    expectException<std::logic_error>([&] { engine.setTarget(21, {70.0, 20.0}); });
+}
+
 void testReturnWithoutPlanner() {
     Scenario scenario = makeScenario();
     scenario.uavs[0].batteryPct = 20.0;
@@ -313,6 +356,12 @@ void testReturnWithoutPlanner() {
     check(engine.applyPathResult(request.mapRevision, waiting, {false, {}, "Base unreachable"}) &&
           engine.getSnapshot().uavs[0].flightMode == FlightMode::ReturningHome,
           "An unavailable route should keep the UAV waiting in return mode.");
+    engine.step(0.05, {{21, {24.0, 0.0}, true}});
+    const UAVSnapshot stillWaiting = engine.getSnapshot().uavs[0];
+    check(stillWaiting.flightMode == FlightMode::ReturningHome &&
+          stillWaiting.position.distanceTo(waiting.position) == 0.0 && stillWaiting.speed == 0.0,
+          "A steering command should not take over a return that is waiting for a route.");
+
     check(engine.applyPathResult(request.mapRevision, waiting, {true, {waiting.position, waiting.target}, {}}),
           "A route supplied later should still be accepted.");
     engine.step(0.05);
@@ -559,6 +608,39 @@ void testSteeringCommands() {
           engine.getSnapshot().uavs[1].speed == 0.0, "An unassigned UAV should not keep moving after its command expires.");
 }
 
+void testIdleAndCompletedFlightModes() {
+    SimulationEngine engine(makeScenario());
+    engine.start();
+    const SteeringCommand avoidance{21, {12.0, 0.0}, true};
+    engine.step(0.05, {avoidance});
+    const UAVSnapshot evading = engine.getSnapshot().uavs[0];
+    check(evading.flightMode == FlightMode::Evading && evading.speed > 0.0 && evading.plannedPath.empty(),
+          "Avoidance can temporarily move an idle UAV without creating a route.");
+
+    engine.step(0.05);
+    const UAVSnapshot idle = engine.getSnapshot().uavs[0];
+    check(idle.flightMode == FlightMode::Idle && idle.speed == 0.0 &&
+          idle.position.distanceTo(evading.position) == 0.0,
+          "An idle UAV should stop and leave avoidance when the steering command expires.");
+
+    engine.setTarget(21, idle.position);
+    const WorldSnapshot request = engine.getSnapshot();
+    check(engine.applyPathResult(request.mapRevision, request.uavs[0], {true, {idle.position}, {}}),
+          "A route at the current position should complete immediately.");
+    engine.step(0.05, {avoidance});
+    const UAVSnapshot completed = engine.getSnapshot().uavs[0];
+    check(completed.flightMode == FlightMode::Completed && completed.speed == 0.0 &&
+          completed.position.distanceTo(idle.position) == 0.0,
+          "A completed route should stay parked even if avoidance requests movement.");
+
+    engine.setTarget(21, {30.0, 20.0});
+    check(engine.getSnapshot().uavs[0].flightMode == FlightMode::Idle,
+          "A new mission target should return a completed UAV to idle while it awaits a route.");
+    engine.step(0.05, {avoidance});
+    check(engine.getSnapshot().uavs[0].flightMode == FlightMode::Evading,
+          "A retargeted UAV should accept steering again.");
+}
+
 void testMovementConstraints() {
     Scenario scenario = makeScenario();
     scenario.obstacles.push_back({"near-wall", ZoneShape::Rectangle, {34.0, 18.0}, 4.0, 4.0, 0.0});
@@ -653,7 +735,9 @@ int main() {
     testWaypointFollowing();
     testRouteInvalidation();
     testBatteryLimitOnPath();
+    testEmergencyRemainsStopped();
     testLowBatteryReturnDuringMission();
+    testReturnArrivesOnLastEnergy();
     testReturnWithoutPlanner();
     testAutomaticPathRequests();
     testInvalidPlannerBatch();
@@ -662,6 +746,7 @@ int main() {
     testInvalidRelayAssignments();
     testLowBatteryCancelsRelayAssignment();
     testSteeringCommands();
+    testIdleAndCompletedFlightModes();
     testMovementConstraints();
     testTurnAwayFromBoundary();
     testSteeringValidationAndReturnPriority();
