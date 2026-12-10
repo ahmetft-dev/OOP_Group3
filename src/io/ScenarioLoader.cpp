@@ -1,0 +1,642 @@
+#include "io/ScenarioLoader.h"
+#include "io/ScenarioValidator.h"
+
+#include <cctype>
+#include <cmath>
+#include <cstdlib>
+#include <fstream>
+#include <limits>
+#include <map>
+#include <sstream>
+#include <variant>
+
+namespace
+{
+
+    struct JsonValue;
+    using JsonArray = std::vector<JsonValue>;
+    using JsonObject = std::map<std::string, JsonValue>;
+
+    struct JsonValue
+    {
+        std::variant<std::nullptr_t, bool, double, std::string, JsonArray, JsonObject> data;
+
+        bool isNull() const { return std::holds_alternative<std::nullptr_t>(data); }
+        bool isNumber() const { return std::holds_alternative<double>(data); }
+        bool isString() const { return std::holds_alternative<std::string>(data); }
+        bool isArray() const { return std::holds_alternative<JsonArray>(data); }
+        bool isObject() const { return std::holds_alternative<JsonObject>(data); }
+
+        double asNumber() const { return std::get<double>(data); }
+        const std::string &asString() const { return std::get<std::string>(data); }
+        const JsonArray &asArray() const { return std::get<JsonArray>(data); }
+        const JsonObject &asObject() const { return std::get<JsonObject>(data); }
+    };
+
+    class JsonParser
+    {
+    public:
+        explicit JsonParser(const std::string &text) : text_(text) {}
+
+        bool parse(JsonValue &out, std::string &error)
+        {
+            skipWhitespace();
+            if (!parseValue(out, error))
+            {
+                return false;
+            }
+            skipWhitespace();
+            if (pos_ != text_.size())
+            {
+                error = "Unexpected trailing characters at position " + std::to_string(pos_);
+                return false;
+            }
+            return true;
+        }
+
+    private:
+        const std::string &text_;
+        std::size_t pos_ = 0;
+
+        void skipWhitespace()
+        {
+            while (pos_ < text_.size() &&
+                   std::isspace(static_cast<unsigned char>(text_[pos_])))
+            {
+                ++pos_;
+            }
+        }
+
+        bool consume(char expected)
+        {
+            if (pos_ < text_.size() && text_[pos_] == expected)
+            {
+                ++pos_;
+                return true;
+            }
+            return false;
+        }
+
+        bool parseValue(JsonValue &out, std::string &error)
+        {
+            skipWhitespace();
+            if (pos_ >= text_.size())
+            {
+                error = "Unexpected end of JSON input";
+                return false;
+            }
+
+            const char c = text_[pos_];
+            if (c == '{')
+                return parseObject(out, error);
+            if (c == '[')
+                return parseArray(out, error);
+            if (c == '"')
+            {
+                std::string s;
+                if (!parseString(s, error))
+                    return false;
+                out.data = std::move(s);
+                return true;
+            }
+            if (c == 't')
+                return parseLiteral("true", true, out, error);
+            if (c == 'f')
+                return parseLiteral("false", false, out, error);
+            if (c == 'n')
+                return parseNull(out, error);
+            if (c == '-' || std::isdigit(static_cast<unsigned char>(c)))
+            {
+                return parseNumber(out, error);
+            }
+
+            error = "Unexpected character '" + std::string(1, c) +
+                    "' at position " + std::to_string(pos_);
+            return false;
+        }
+
+        bool parseLiteral(const char *literal, bool value, JsonValue &out, std::string &error)
+        {
+            const std::size_t len = std::char_traits<char>::length(literal);
+            if (text_.compare(pos_, len, literal) == 0)
+            {
+                pos_ += len;
+                out.data = value;
+                return true;
+            }
+            error = "Invalid literal at position " + std::to_string(pos_);
+            return false;
+        }
+
+        bool parseNull(JsonValue &out, std::string &error)
+        {
+            if (text_.compare(pos_, 4, "null") == 0)
+            {
+                pos_ += 4;
+                out.data = nullptr;
+                return true;
+            }
+            error = "Invalid null literal at position " + std::to_string(pos_);
+            return false;
+        }
+
+        bool parseString(std::string &out, std::string &error)
+        {
+            if (!consume('"'))
+            {
+                error = "Expected '\"' at position " + std::to_string(pos_);
+                return false;
+            }
+            out.clear();
+            while (pos_ < text_.size())
+            {
+                const char c = text_[pos_++];
+                if (c == '"')
+                {
+                    return true;
+                }
+                if (c == '\\')
+                {
+                    if (pos_ >= text_.size())
+                    {
+                        error = "Unterminated escape sequence in string";
+                        return false;
+                    }
+                    const char esc = text_[pos_++];
+                    switch (esc)
+                    {
+                    case '"':
+                        out.push_back('"');
+                        break;
+                    case '\\':
+                        out.push_back('\\');
+                        break;
+                    case '/':
+                        out.push_back('/');
+                        break;
+                    case 'b':
+                        out.push_back('\b');
+                        break;
+                    case 'f':
+                        out.push_back('\f');
+                        break;
+                    case 'n':
+                        out.push_back('\n');
+                        break;
+                    case 'r':
+                        out.push_back('\r');
+                        break;
+                    case 't':
+                        out.push_back('\t');
+                        break;
+                    default:
+                        error = "Unsupported escape sequence at position " + std::to_string(pos_);
+                        return false;
+                    }
+                }
+                else
+                {
+                    out.push_back(c);
+                }
+            }
+            error = "Unterminated string literal";
+            return false;
+        }
+
+        bool parseNumber(JsonValue &out, std::string &error)
+        {
+            const char *start = text_.c_str() + pos_;
+            char *endPtr = nullptr;
+            const double val = std::strtod(start, &endPtr);
+            if (endPtr == start || !std::isfinite(val))
+            {
+                error = "Invalid number at position " + std::to_string(pos_);
+                return false;
+            }
+            pos_ += static_cast<std::size_t>(endPtr - start);
+            out.data = val;
+            return true;
+        }
+
+        bool parseArray(JsonValue &out, std::string &error)
+        {
+            consume('[');
+            JsonArray arr;
+            skipWhitespace();
+            if (consume(']'))
+            {
+                out.data = std::move(arr);
+                return true;
+            }
+
+            while (true)
+            {
+                JsonValue elem;
+                if (!parseValue(elem, error))
+                    return false;
+                arr.push_back(std::move(elem));
+                skipWhitespace();
+                if (consume(']'))
+                {
+                    out.data = std::move(arr);
+                    return true;
+                }
+                if (!consume(','))
+                {
+                    error = "Expected ',' or ']' in array at position " + std::to_string(pos_);
+                    return false;
+                }
+            }
+        }
+
+        bool parseObject(JsonValue &out, std::string &error)
+        {
+            consume('{');
+            JsonObject obj;
+            skipWhitespace();
+            if (consume('}'))
+            {
+                out.data = std::move(obj);
+                return true;
+            }
+
+            while (true)
+            {
+                skipWhitespace();
+                std::string key;
+                if (!parseString(key, error))
+                    return false;
+                skipWhitespace();
+                if (!consume(':'))
+                {
+                    error = "Expected ':' after key '" + key + "' at position " + std::to_string(pos_);
+                    return false;
+                }
+                JsonValue val;
+                if (!parseValue(val, error))
+                    return false;
+                obj[std::move(key)] = std::move(val);
+                skipWhitespace();
+                if (consume('}'))
+                {
+                    out.data = std::move(obj);
+                    return true;
+                }
+                if (!consume(','))
+                {
+                    error = "Expected ',' or '}' in object at position " + std::to_string(pos_);
+                    return false;
+                }
+            }
+        }
+    };
+
+    const JsonValue *findField(const JsonObject &obj, const std::string &key)
+    {
+        const auto it = obj.find(key);
+        return (it != obj.end()) ? &it->second : nullptr;
+    }
+
+    bool readDouble(const JsonObject &obj, const std::string &key, double &out,
+                    const std::string &ctx, std::vector<std::string> &errors)
+    {
+        const JsonValue *val = findField(obj, key);
+        if (!val || !val->isNumber())
+        {
+            errors.push_back(ctx + ": missing or non-numeric field '" + key + "'");
+            return false;
+        }
+        out = val->asNumber();
+        return true;
+    }
+
+    void readOptionalDouble(const JsonObject &obj, const std::string &key, double &out,
+                            const std::string &ctx, std::vector<std::string> &errors)
+    {
+        const JsonValue *val = findField(obj, key);
+        if (!val || val->isNull())
+            return;
+        if (!val->isNumber())
+        {
+            errors.push_back(ctx + ": field '" + key + "' must be numeric");
+            return;
+        }
+        out = val->asNumber();
+    }
+
+    bool readInt(const JsonObject &obj, const std::string &key, int &out,
+                 const std::string &ctx, std::vector<std::string> &errors)
+    {
+        double d = 0.0;
+        if (!readDouble(obj, key, d, ctx, errors))
+            return false;
+        if (std::floor(d) != d || d < std::numeric_limits<int>::min() ||
+            d > std::numeric_limits<int>::max())
+        {
+            errors.push_back(ctx + ": field '" + key + "' must be an integer");
+            return false;
+        }
+        out = static_cast<int>(d);
+        return true;
+    }
+
+    bool readString(const JsonObject &obj, const std::string &key, std::string &out,
+                    const std::string &ctx, std::vector<std::string> &errors)
+    {
+        const JsonValue *val = findField(obj, key);
+        if (!val || !val->isString())
+        {
+            errors.push_back(ctx + ": missing or non-string field '" + key + "'");
+            return false;
+        }
+        out = val->asString();
+        return true;
+    }
+
+    bool readVec2(const JsonObject &obj, const std::string &key, Vec2 &out,
+                  const std::string &ctx, std::vector<std::string> &errors)
+    {
+        const JsonValue *val = findField(obj, key);
+        if (!val || !val->isObject())
+        {
+            errors.push_back(ctx + ": missing or invalid Vec2 object '" + key + "'");
+            return false;
+        }
+        const std::string subCtx = ctx + "." + key;
+        const bool okX = readDouble(val->asObject(), "x", out.x, subCtx, errors);
+        const bool okY = readDouble(val->asObject(), "y", out.y, subCtx, errors);
+        return okX && okY;
+    }
+
+    bool parseZoneArray(const JsonObject &root, const std::string &key,
+                        std::vector<ZoneSpec> &out, std::vector<std::string> &errors)
+    {
+        const JsonValue *arrVal = findField(root, key);
+        if (!arrVal || arrVal->isNull())
+        {
+            return true;
+        }
+        if (!arrVal->isArray())
+        {
+            errors.push_back("root: field '" + key + "' must be an array");
+            return false;
+        }
+
+        const auto &arr = arrVal->asArray();
+        for (std::size_t i = 0; i < arr.size(); ++i)
+        {
+            const std::string ctx = key + "[" + std::to_string(i) + "]";
+            if (!arr[i].isObject())
+            {
+                errors.push_back(ctx + ": must be an object");
+                continue;
+            }
+            const auto &zObj = arr[i].asObject();
+            ZoneSpec zone;
+            readString(zObj, "id", zone.id, ctx, errors);
+
+            std::string shapeStr;
+            if (readString(zObj, "shape", shapeStr, ctx, errors))
+            {
+                if (shapeStr == "Rectangle")
+                {
+                    zone.shape = ZoneShape::Rectangle;
+                }
+                else if (shapeStr == "Circle")
+                {
+                    zone.shape = ZoneShape::Circle;
+                }
+                else
+                {
+                    errors.push_back(ctx + ": unknown shape '" + shapeStr + "'");
+                }
+            }
+
+            readVec2(zObj, "position", zone.position, ctx, errors);
+            readOptionalDouble(zObj, "width", zone.width, ctx, errors);
+            readOptionalDouble(zObj, "height", zone.height, ctx, errors);
+            readOptionalDouble(zObj, "radius", zone.radius, ctx, errors);
+            out.push_back(std::move(zone));
+        }
+        return true;
+    }
+
+} // namespace
+
+ScenarioLoadResult ScenarioLoader::loadFromFile(const std::string &filePath) const
+{
+    std::ifstream file(filePath);
+    if (!file.is_open())
+    {
+        return {std::nullopt, {"Failed to open scenario file: " + filePath}};
+    }
+
+    std::ostringstream buffer;
+    buffer << file.rdbuf();
+    return loadFromString(buffer.str());
+}
+
+ScenarioLoadResult ScenarioLoader::loadFromString(const std::string &jsonText) const
+{
+    JsonValue rootVal;
+    std::string parseError;
+    JsonParser parser(jsonText);
+    if (!parser.parse(rootVal, parseError))
+    {
+        return {std::nullopt, {"JSON parse error: " + parseError}};
+    }
+
+    if (!rootVal.isObject())
+    {
+        return {std::nullopt, {"JSON root must be an object"}};
+    }
+
+    const JsonObject &root = rootVal.asObject();
+    Scenario scenario;
+    std::vector<std::string> errors;
+
+    // version
+    readInt(root, "version", scenario.version, "root", errors);
+
+    // optional seed
+    if (const JsonValue *seedVal = findField(root, "seed"); seedVal && !seedVal->isNull())
+    {
+        if (!seedVal->isNumber() || seedVal->asNumber() < 0.0 ||
+            std::floor(seedVal->asNumber()) != seedVal->asNumber())
+        {
+            errors.push_back("root: 'seed' must be a non-negative integer");
+        }
+        else
+        {
+            scenario.seed = static_cast<unsigned int>(seedVal->asNumber());
+        }
+    }
+
+    // map
+    if (const JsonValue *mapVal = findField(root, "map"); !mapVal || !mapVal->isObject())
+    {
+        errors.push_back("root: missing or invalid 'map' object");
+    }
+    else
+    {
+        const auto &m = mapVal->asObject();
+        readDouble(m, "width", scenario.map.width, "map", errors);
+        readDouble(m, "height", scenario.map.height, "map", errors);
+        readDouble(m, "cell_size", scenario.map.cellSize, "map", errors);
+    }
+
+    // base
+    if (const JsonValue *baseVal = findField(root, "base"); !baseVal || !baseVal->isObject())
+    {
+        errors.push_back("root: missing or invalid 'base' object");
+    }
+    else
+    {
+        const auto &b = baseVal->asObject();
+        readVec2(b, "position", scenario.base.position, "base", errors);
+        readDouble(b, "comm_range", scenario.base.commRange, "base", errors);
+    }
+
+    // optional formation
+    if (const JsonValue *formVal = findField(root, "formation"); formVal && !formVal->isNull())
+    {
+        if (!formVal->isString())
+        {
+            errors.push_back("root: 'formation' must be a string");
+        }
+        else
+        {
+            const std::string &f = formVal->asString();
+            if (f == "None")
+                scenario.formation = FormationType::None;
+            else if (f == "V")
+                scenario.formation = FormationType::V;
+            else if (f == "Circle")
+                scenario.formation = FormationType::Circle;
+            else
+                errors.push_back("root: unknown formation '" + f + "'");
+        }
+    }
+
+    // uavs
+    if (const JsonValue *uavsVal = findField(root, "uavs"); !uavsVal || !uavsVal->isArray())
+    {
+        errors.push_back("root: missing or invalid 'uavs' array");
+    }
+    else
+    {
+        const auto &arr = uavsVal->asArray();
+        for (std::size_t i = 0; i < arr.size(); ++i)
+        {
+            const std::string ctx = "uavs[" + std::to_string(i) + "]";
+            if (!arr[i].isObject())
+            {
+                errors.push_back(ctx + ": must be an object");
+                continue;
+            }
+            const auto &uObj = arr[i].asObject();
+            UAVSpec uav;
+            readInt(uObj, "id", uav.id, ctx, errors);
+
+            std::string typeStr;
+            if (readString(uObj, "type", typeStr, ctx, errors))
+            {
+                if (typeStr == "Recon")
+                    uav.type = UAVType::Recon;
+                else if (typeStr == "Cargo")
+                    uav.type = UAVType::Cargo;
+                else if (typeStr == "Relay")
+                    uav.type = UAVType::Relay;
+                else
+                    errors.push_back(ctx + ": unknown UAV type '" + typeStr + "'");
+            }
+
+            readVec2(uObj, "position", uav.position, ctx, errors);
+            readDouble(uObj, "max_speed", uav.maxSpeed, ctx, errors);
+            readDouble(uObj, "battery_pct", uav.batteryPct, ctx, errors);
+            readDouble(uObj, "comm_range", uav.commRange, ctx, errors);
+            readVec2(uObj, "target", uav.target, ctx, errors);
+
+            // Optional extended Core fields
+            readOptionalDouble(uObj, "max_turn_rate_rad_per_sec", uav.maxTurnRateRadPerSec, ctx, errors);
+            readOptionalDouble(uObj, "max_acceleration", uav.maxAcceleration, ctx, errors);
+            readOptionalDouble(uObj, "payload_weight_kg", uav.payloadWeightKg, ctx, errors);
+            readOptionalDouble(uObj, "sensor_duty", uav.sensorDuty, ctx, errors);
+
+            if (const JsonValue *wpVal = findField(uObj, "patrol_waypoints");
+                wpVal && !wpVal->isNull())
+            {
+                if (!wpVal->isArray())
+                {
+                    errors.push_back(ctx + ": 'patrol_waypoints' must be an array");
+                }
+                else
+                {
+                    for (std::size_t j = 0; j < wpVal->asArray().size(); ++j)
+                    {
+                        const auto &item = wpVal->asArray()[j];
+                        if (!item.isObject())
+                        {
+                            errors.push_back(ctx + ".patrol_waypoints[" + std::to_string(j) + "]: must be an object");
+                            continue;
+                        }
+                        Vec2 pt;
+                        const std::string wpCtx = ctx + ".patrol_waypoints[" + std::to_string(j) + "]";
+                        readDouble(item.asObject(), "x", pt.x, wpCtx, errors);
+                        readDouble(item.asObject(), "y", pt.y, wpCtx, errors);
+                        uav.patrolWaypoints.push_back(pt);
+                    }
+                }
+            }
+
+            scenario.uavs.push_back(std::move(uav));
+        }
+    }
+
+    // obstacles & no_fly_zones
+    parseZoneArray(root, "obstacles", scenario.obstacles, errors);
+    parseZoneArray(root, "no_fly_zones", scenario.noFlyZones, errors);
+
+    // radar_zones
+    if (const JsonValue *radVal = findField(root, "radar_zones"); radVal && !radVal->isNull())
+    {
+        if (!radVal->isArray())
+        {
+            errors.push_back("root: 'radar_zones' must be an array");
+        }
+        else
+        {
+            const auto &arr = radVal->asArray();
+            for (std::size_t i = 0; i < arr.size(); ++i)
+            {
+                const std::string ctx = "radar_zones[" + std::to_string(i) + "]";
+                if (!arr[i].isObject())
+                {
+                    errors.push_back(ctx + ": must be an object");
+                    continue;
+                }
+                const auto &rObj = arr[i].asObject();
+                ThreatZone tz;
+                readString(rObj, "id", tz.id, ctx, errors);
+                readVec2(rObj, "center", tz.center, ctx, errors);
+                readDouble(rObj, "radius", tz.radius, ctx, errors);
+                readDouble(rObj, "cost", tz.cost, ctx, errors);
+                scenario.radarZones.push_back(std::move(tz));
+            }
+        }
+    }
+
+    if (!errors.empty())
+    {
+        return {std::nullopt, std::move(errors)};
+    }
+
+    ScenarioValidator validator;
+    std::vector<std::string> validationErrors = validator.validate(scenario);
+    if (!validationErrors.empty())
+    {
+        return {std::nullopt, std::move(validationErrors)};
+    }
+
+    return {std::move(scenario), {}};
+}
