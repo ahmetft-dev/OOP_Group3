@@ -100,3 +100,93 @@ Example:
 ```
 
 This format corresponds to the shared Vec2 type.
+
+## 11. Scenario Object Schema (Version 1)
+
+### Root Object
+
+| Field          | Type             | Required | Description                                                 |
+| -------------- | ---------------- | -------- | ----------------------------------------------------------- |
+| `version`      | Integer          | Yes      | Schema version. Must be `1`.                                |
+| `seed`         | Integer (`>= 0`) | No       | Optional deterministic RNG seed.                            |
+| `map`          | Object           | Yes      | Map dimensions (`width`, `height`, `cell_size`).            |
+| `base`         | Object           | Yes      | Ground base station (`position`, `comm_range`).             |
+| `uavs`         | Array            | Yes      | Non-empty list of UAV specifications.                       |
+| `obstacles`    | Array            | No       | Static obstacles (`ZoneSpec[]`). Defaults to `[]`.          |
+| `radar_zones`  | Array            | No       | Threat/radar cost zones (`ThreatZone[]`). Defaults to `[]`. |
+| `no_fly_zones` | Array            | No       | Restricted no-fly zones (`ZoneSpec[]`). Defaults to `[]`.   |
+| `formation`    | String           | No       | `"None"`, `"V"`, or `"Circle"`. Defaults to `"None"`.       |
+
+### `uavs[]` (`UAVSpec`)
+
+| Field                       | Type              | Required | Description                                            |
+| --------------------------- | ----------------- | -------- | ------------------------------------------------------ |
+| `id`                        | Integer           | Yes      | Unique UAV identifier.                                 |
+| `type`                      | String            | Yes      | `"Recon"`, `"Cargo"`, or `"Relay"`.                    |
+| `position`                  | Vec2              | Yes      | Initial `{x, y}` inside map and outside blocked zones. |
+| `max_speed`                 | Number (`> 0`)    | Yes      | Maximum speed (m/s).                                   |
+| `battery_pct`               | Number (`0..100`) | Yes      | Initial battery percentage.                            |
+| `comm_range`                | Number (`> 0`)    | Yes      | Radio communication range.                             |
+| `target`                    | Vec2              | Yes      | Target `{x, y}` inside map and outside blocked zones.  |
+| `max_turn_rate_rad_per_sec` | Number            | No       | Optional turn rate limit (default `pi`).               |
+| `max_acceleration`          | Number            | No       | Optional acceleration limit (default `60.0`).          |
+| `payload_weight_kg`         | Number            | No       | Optional cargo mass in kg (default `0.0`).             |
+| `patrol_waypoints`          | Vec2[]            | No       | Optional patrol waypoint list (default `[]`).          |
+| `sensor_duty`               | Number            | No       | Optional recon sensor duty factor (default `0.0`).     |
+
+### `obstacles[]` and `no_fly_zones[]` (`ZoneSpec`)
+
+- `id` (String, required, unique), `shape` (`"Rectangle"` or `"Circle"`), `position` (`Vec2`).
+- For `"Rectangle"`: `width > 0`, `height > 0`.
+- For `"Circle"`: `radius > 0`.
+
+### `radar_zones[]` (`ThreatZone`)
+
+- `id` (String, required, unique), `center` (`Vec2`), `radius > 0`, `cost > 0`.
+
+## 12. Complete Valid Example
+
+```json
+{
+  "version": 1,
+  "seed": 101,
+  "map": { "width": 800.0, "height": 600.0, "cell_size": 20.0 },
+  "base": { "position": { "x": 80.0, "y": 72.0 }, "comm_range": 250.0 },
+  "uavs": [
+    {
+      "id": 1,
+      "type": "Recon",
+      "position": { "x": 120.0, "y": 140.0 },
+      "max_speed": 50.0,
+      "battery_pct": 95.0,
+      "comm_range": 240.0,
+      "target": { "x": 680.0, "y": 480.0 }
+    }
+  ],
+  "obstacles": [
+    {
+      "id": "obs_1",
+      "shape": "Rectangle",
+      "position": { "x": 300.0, "y": 220.0 },
+      "width": 100.0,
+      "height": 80.0,
+      "radius": 0.0
+    }
+  ],
+  "radar_zones": [
+    {
+      "id": "rad_1",
+      "center": { "x": 480.0, "y": 300.0 },
+      "radius": 80.0,
+      "cost": 3.0
+    }
+  ],
+  "no_fly_zones": [],
+  "formation": "None"
+}
+# Generate the 4 official preset scenarios (basic, obstacle_test, swarm_test, demo)
+python scripts/generate_scenario.py --generate-presets
+
+# Generate a custom deterministic scenario
+python scripts/generate_scenario.py --seed 42 --uav-count 6 --formation V --output data/scenarios/custom.json
+```
