@@ -102,6 +102,38 @@ void testLifecycleAndReplanning() {
           "Route planning works after reset");
 }
 
+void testStraightRouteKeepsMovingBetweenGridCells() {
+    Scenario scenario;
+    scenario.map = {300.0, 200.0, 10.0};
+    scenario.base.position = {5.0, 5.0};
+    const Vec2 start{25.0, 45.0};
+    const Vec2 goal{125.0, 45.0};
+    scenario.uavs.push_back(makeUav(1, UAVType::Cargo, start, goal));
+
+    NavigationRuntime runtime(scenario);
+    runtime.start();
+    runtime.step(0.05);
+    auto uav = runtime.getSnapshot().uavs.front();
+    check(uav.plannedPath.size() == 1 && uav.plannedPath.front().distanceTo(goal) == 0.0,
+          "The runtime follows a single leg across a straight grid route");
+
+    bool passedFirstCell = false;
+    for (int tick = 0; tick < 200 && uav.flightMode != FlightMode::Completed; ++tick) {
+        const double previousX = uav.position.x;
+        runtime.step(0.05);
+        uav = runtime.getSnapshot().uavs.front();
+        check(uav.position.x >= previousX && uav.position.x <= goal.x && uav.position.y == start.y,
+              "The UAV stays on the straight route without overshooting");
+        if (previousX < 35.0 && uav.position.x >= 35.0) {
+            check(uav.speed > 19.0, "The UAV crosses an intermediate cell at cruising speed");
+            passedFirstCell = true;
+        }
+    }
+    check(passedFirstCell && uav.flightMode == FlightMode::Completed &&
+          uav.position.distanceTo(goal) == 0.0 && uav.speed == 0.0,
+          "The UAV crosses the grid and stops at the exact goal");
+}
+
 void testRelayLifecycle() {
     Scenario scenario;
     scenario.map = {300.0, 150.0, 10.0};
@@ -306,6 +338,7 @@ void testExternalCommands() {
 int main() {
     try {
         testLifecycleAndReplanning();
+        testStraightRouteKeepsMovingBetweenGridCells();
         testRelayLifecycle();
         testReconPatrolRequestsNextNavigationRoute();
         testReturnRouteBecomesUnavailable();
