@@ -1,0 +1,87 @@
+#ifndef SIMULATION_ENGINE_H
+#define SIMULATION_ENGINE_H
+
+#include "core/UAV.h"
+#include "io/Scenario.h"
+#include "navigation/NavigationTypes.h"
+
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+class SimulationEngine {
+public:
+    using PathPlanner = std::function<PathResult(const WorldSnapshot&, const UAVSnapshot&)>;
+
+    explicit SimulationEngine(const Scenario& scenario);
+    SimulationEngine(const Scenario& scenario, PathPlanner planner);
+
+    void start() noexcept;
+    void pause() noexcept;
+    void reset();
+    bool isRunning() const noexcept;
+    void step(double dt);
+    void step(double dt, const std::vector<SteeringCommand>& steeringCommands);
+
+    void setTarget(int uavId, Vec2 target);
+    // Apply a current result only while the UAV can accept a route.
+    bool applyPathResult(int plannedMapRevision, const UAVSnapshot& plannedUav, const PathResult& result);
+    void applyCommStatusUpdates(const std::vector<CommStatusUpdate>& updates);
+    void applyRelayAssignments(const std::vector<RelayAssignment>& assignments);
+    void addThreat(const ThreatZone& threat);
+    void addNoFlyZone(const ZoneSpec& zone);
+    void changeFormation(FormationType formation);
+
+    WorldSnapshot getSnapshot() const;
+
+private:
+    struct ActiveRelayAssignment {
+        int assignedUavId;
+        Vec2 missionTarget;
+    };
+
+    struct PreparedPath {
+        std::vector<Vec2> waypoints;
+        std::string failureReason;
+    };
+
+    struct ReturnPlan {
+        Vec2 origin;
+        PreparedPath path;
+    };
+
+    struct RuntimeUav {
+        std::unique_ptr<UAV> uav;
+        bool needsPath = true;
+        std::optional<ActiveRelayAssignment> relayAssignment = std::nullopt;
+        std::optional<ReturnPlan> returnPlan = std::nullopt;
+        std::optional<ReturnEnergyEstimate> returnEnergy = std::nullopt;
+    };
+
+    RuntimeUav& findUav(int uavId);
+    static void updateTarget(RuntimeUav& aircraft, Vec2 target);
+    static void setRelayAssignment(RuntimeUav& aircraft, std::optional<ActiveRelayAssignment> assignment) noexcept;
+    void beginReturnHome(RuntimeUav& aircraft);
+    void checkReturnAfterMovement(RuntimeUav& aircraft);
+    void planPendingPaths();
+    PreparedPath preparePath(const UAVSnapshot& request, const PathResult& result, bool returningHome) const;
+    static void installPath(RuntimeUav& aircraft, PreparedPath path);
+    bool canReuseReturnPlan(const ReturnPlan& plan, const UAV& uav) const;
+    void invalidatePlannedPaths() noexcept;
+    bool allowsMovement(Vec2 from, Vec2 to) const;
+    void validateNewZoneId(const std::string& id) const;
+
+    Scenario initialScenario;
+    PathPlanner pathPlanner;
+    std::vector<RuntimeUav> uavs;
+    std::vector<ThreatZone> threats;
+    std::vector<ZoneSpec> noFlyZones;
+    FormationType formation = FormationType::None;
+    double simTimeSec = 0.0;
+    int mapRevision = 0;
+    bool running = false;
+};
+
+#endif

@@ -6,51 +6,57 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# Core Library
-add_library(aerogrid_core STATIC
-    src/core/SimEntity.cpp
-    src/core/Battery.cpp
-    src/core/GpsSensor.cpp
-    src/core/CommTransceiver.cpp
+# Shared headers do not require linking the Core implementation.
+add_library(aerogrid_types INTERFACE)
+target_include_directories(aerogrid_types INTERFACE
+    "${PROJECT_SOURCE_DIR}/include"
 )
 
-target_include_directories(aerogrid_core PUBLIC include)
+include(CTest)
 
-# Testing
-enable_testing()
+option(AEROGRID_BUILD_NAVIGATION "Build the Navigation module" OFF)
+option(AEROGRID_BUILD_IO "Build the Scenario IO module" OFF)
+option(AEROGRID_BUILD_TELEMETRY "Build the Telemetry module" OFF)
+option(AEROGRID_BUILD_GUI "Build the GUI module" OFF)
+option(AEROGRID_BUILD_CORE_DEMO "Build the Core and Navigation console demo" OFF)
 
-# SimEntity Test
-add_executable(core_test
-    tests/core/main.cpp
-)
+# Core is always built and remains independent of Qt.
+add_subdirectory(src/core)
 
-target_link_libraries(core_test PRIVATE aerogrid_core)
+if(BUILD_TESTING)
+    add_subdirectory(tests/core)
+endif()
 
-add_test(NAME CoreTest COMMAND core_test)
+# Optional modules provide their own sources, dependencies and tests.
+foreach(module navigation io telemetry gui)
+    string(TOUPPER "${module}" module_upper)
 
-# Battery Test
-add_executable(battery_test
-    tests/core/BatteryTest.cpp
-)
+    if(AEROGRID_BUILD_${module_upper})
+        if(NOT EXISTS "${PROJECT_SOURCE_DIR}/src/${module}/CMakeLists.txt")
+            message(FATAL_ERROR
+                "AEROGRID_BUILD_${module_upper}=ON requires "
+                "src/${module}/CMakeLists.txt."
+            )
+        endif()
 
-target_link_libraries(battery_test PRIVATE aerogrid_core)
+        add_subdirectory(src/${module})
 
-add_test(NAME BatteryTest COMMAND battery_test)
+        if(BUILD_TESTING AND
+           EXISTS "${PROJECT_SOURCE_DIR}/tests/${module}/CMakeLists.txt")
+            add_subdirectory(tests/${module})
+        endif()
+    endif()
+endforeach()
 
-# Sensor Test
-add_executable(sensor_test
-    tests/core/SensorTest.cpp
-)
+if(AEROGRID_BUILD_CORE_DEMO)
+    if(NOT TARGET aerogrid_navigation_runtime)
+        message(FATAL_ERROR "AEROGRID_BUILD_CORE_DEMO requires AEROGRID_BUILD_NAVIGATION=ON.")
+    endif()
 
-target_link_libraries(sensor_test PRIVATE aerogrid_core)
+    add_executable(aerogrid_core_demo examples/core_demo.cpp)
+    target_link_libraries(aerogrid_core_demo PRIVATE aerogrid_navigation_runtime)
 
-add_test(NAME SensorTest COMMAND sensor_test)
-
-# Interface Test
-add_executable(interfaces_test
-    tests/core/InterfacesTest.cpp
-)
-
-target_link_libraries(interfaces_test PRIVATE aerogrid_core)
-
-add_test(NAME InterfacesTest COMMAND interfaces_test)
+    if(BUILD_TESTING)
+        add_test(NAME CoreDemo COMMAND aerogrid_core_demo)
+    endif()
+endif()

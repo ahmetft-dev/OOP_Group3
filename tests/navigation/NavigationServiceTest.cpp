@@ -1,0 +1,233 @@
+#include "navigation/NavigationService.h"
+
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+#include <vector>
+
+void check(bool condition, const char* message) {
+    if (!condition) {
+        throw std::runtime_error(message);
+    }
+}
+
+UAVSnapshot makeUav(int id, UAVType type, Vec2 position, double speed, double range) {
+    UAVSnapshot uav;
+    uav.id = id;
+    uav.type = type;
+    uav.position = position;
+    uav.maxSpeed = speed;
+    uav.commRange = range;
+    uav.batteryPct = 90.0;
+    return uav;
+}
+
+const SteeringCommand* findCommand(const std::vector<SteeringCommand>& commands, int id) {
+    for (const auto& command : commands) {
+        if (command.uavId == id) {
+            return &command;
+        }
+    }
+
+    return nullptr;
+}
+
+CommStatus findStatus(const std::vector<CommStatusUpdate>& updates, int id) {
+    for (const auto& update : updates) {
+        if (update.uavId == id) {
+            return update.status;
+        }
+    }
+
+    throw std::runtime_error("Communication update not found");
+}
+
+int main() {
+    try {
+        NavigationService navigation;
+
+        bool rejected = false;
+
+        try {
+            navigation.planPath({20.0, 20.0}, {100.0, 20.0});
+        } catch (const std::logic_error&) {
+            rejected = true;
+        }
+
+        check(rejected, "Unconfigured path planning rejected");
+
+        Scenario scenario;
+        scenario.map = {300.0, 200.0, 10.0};
+        scenario.base.position = {10.0, 60.0};
+        scenario.base.commRange = 75.0;
+
+        navigation.configureFromScenario(scenario);
+
+        const Vec2 start{20.0, 20.0};
+        const Vec2 goal{100.0, 20.0};
+
+        const auto path = navigation.planPath(start, goal);
+
+        check(path.success, "Initial path succeeds");
+        check(!path.waypoints.empty(), "Path has waypoints");
+        check(path.waypoints.front().distanceTo(start) < 1e-9, "Path includes start");
+        check(path.waypoints.back().distanceTo(goal) < 1e-9, "Path includes goal");
+        check(path.waypoints.size() == 4 &&
+              path.waypoints[1].distanceTo({25.0, 25.0}) == 0.0 &&
+              path.waypoints[2].distanceTo({105.0, 25.0}) == 0.0,
+              "Straight runs are compacted while turns at off-center endpoints are preserved");
+
+        const auto horizontal = navigation.planPath({25.0, 25.0}, {105.0, 25.0});
+        check(horizontal.success && horizontal.waypoints.size() == 2,
+              "A straight horizontal route contains only its endpoints");
+        const auto diagonal = navigation.planPath({25.0, 25.0}, {105.0, 105.0});
+        check(diagonal.success && diagonal.waypoints.size() == 2,
+              "A straight diagonal route contains only its endpoints");
+
+        const auto reverses = navigation.planPath({25.0, 25.0}, {101.0, 25.0});
+        check(reverses.success && reverses.waypoints.size() == 3 &&
+              reverses.waypoints[1].distanceTo({105.0, 25.0}) == 0.0,
+              "A reversal is preserved even on the same line");
+
+        ZoneSpec blockedGoal;
+        blockedGoal.id = "blocked-goal";
+        blockedGoal.shape = ZoneShape::Rectangle;
+        blockedGoal.position = {95.0, 15.0};
+        blockedGoal.width = 20.0;
+        blockedGoal.height = 20.0;
+
+        MapChange change;
+        change.mapRevision = 1;
+        change.noFlyZones.push_back(blockedGoal);
+
+        navigation.onMapChanged(change);
+
+        check(!navigation.planPath(start, goal).success, "Map change blocks destination");
+
+        change.noFlyZones.clear();
+        navigation.onMapChanged(change);
+
+        check(!navigation.planPath(start, goal).success, "Outdated map revision ignored");
+
+        navigation.configureFromScenario(scenario);
+
+        check(navigation.planPath(start, goal).success, "Reconfiguration restores map");
+
+        WorldSnapshot network;
+        network.map = scenario.map;
+        network.base = scenario.base;
+
+        network.uavs = {
+            makeUav(1, UAVType::Relay, {50.0, 60.0}, 20.0, 85.0),
+            makeUav(2, UAVType::Recon, {150.0, 60.0}, 20.0, 85.0),
+            makeUav(3, UAVType::Cargo, {25.0, 60.0}, 20.0, 40.0)
+        };
+
+        const auto connections = navigation.analyzeConnections(network);
+
+        check(connections.size() == 3, "Communication results for all UAVs");
+        check(findStatus(connections, 1) == CommStatus::Connected, "Relay directly connected");
+        check(findStatus(connections, 2) == CommStatus::Disconnected, "Remote UAV disconnected");
+        check(findStatus(connections, 3) == CommStatus::Connected, "Nearby UAV connected");
+
+        const auto assignments = navigation.assignRelayTargets(network);
+
+        check(assignments.size() == 1, "RelayCoordinator creates assignment");
+        check(assignments[0].relayUavId == 1, "Correct relay assigned");
+        check(assignments[0].assignedUavId.has_value(), "Assignment has UAV ID");
+        check(*assignments[0].assignedUavId == 2, "Correct disconnected UAV");
+        check(assignments[0].target.has_value(), "Assignment has target");
+
+        WorldSnapshot predicted = network;
+        predicted.uavs[0].position = *assignments[0].target;
+
+        const auto restored = navigation.analyzeConnections(predicted);
+
+        check(findStatus(restored, 2) == CommStatus::Relayed, "Relay restores connection");
+        check(findStatus(restored, 3) == CommStatus::Connected, "Existing connection preserved");
+
+        WorldSnapshot flight;
+        flight.running = true;
+        flight.map = scenario.map;
+
+        auto first = makeUav(10, UAVType::Recon, {20.0, 20.0}, 10.0, 40.0);
+        first.flightMode = FlightMode::FollowingRoute;
+        first.plannedPath = {{170.0, 20.0}};
+
+        flight.uavs = {first};
+
+        check(navigation.computeSteering(flight).empty(), "Normal A* flight not overridden");
+
+        auto second = makeUav(11, UAVType::Cargo, {35.0, 20.0}, 10.0, 40.0);
+        second.flightMode = FlightMode::Idle;
+
+        flight.uavs.push_back(second);
+
+        const auto avoidance = navigation.computeSteering(flight);
+        const SteeringCommand* avoidCommand = findCommand(avoidance, 10);
+
+        check(avoidCommand != nullptr, "Collision avoidance command generated");
+        check(avoidCommand->avoidanceActive, "Collision avoidance marked active");
+        check(avoidCommand->desiredVelocity.length() <= 10.0 + 1e-9, "Speed limit respected");
+
+        flight.uavs[0].batteryPct = 15.0;
+
+        check(navigation.computeSteering(flight).empty(), "Low-battery flight remains with Core");
+
+        WorldSnapshot formation;
+        formation.running = true;
+        formation.map = scenario.map;
+        formation.formation = FormationType::V;
+
+        auto leader = makeUav(1, UAVType::Recon, {100.0, 100.0}, 20.0, 80.0);
+        leader.flightMode = FlightMode::FollowingRoute;
+        leader.headingRad = 0.0;
+        leader.velocity = {5.0, 0.0};
+        leader.plannedPath = {{170.0, 100.0}};
+
+        auto follower = makeUav(2, UAVType::Cargo, {150.0, 150.0}, 20.0, 80.0);
+        follower.flightMode = FlightMode::FollowingRoute;
+        follower.plannedPath = {{170.0, 150.0}};
+
+        formation.uavs = {leader, follower};
+
+        const auto steering = navigation.computeSteering(formation);
+
+        check(findCommand(steering, 1) == nullptr, "Leader keeps native route following");
+
+        const SteeringCommand* followerCommand = findCommand(steering, 2);
+
+        check(followerCommand != nullptr, "Follower receives formation steering");
+        check(followerCommand->desiredVelocity.x < 0.0, "Follower moves toward V formation slot");
+        check(followerCommand->desiredVelocity.length() <= 20.0 + 1e-9, "Formation speed bounded");
+
+        ZoneSpec barrier;
+        barrier.id = "barrier";
+        barrier.shape = ZoneShape::Rectangle;
+        barrier.position = {110.0, 90.0};
+        barrier.width = 20.0;
+        barrier.height = 100.0;
+
+        formation.noFlyZones.push_back(barrier);
+
+        const auto blockedFormation = navigation.computeSteering(formation);
+
+        check(findCommand(blockedFormation, 2) == nullptr, "Blocked formation movement falls back to route");
+
+        formation.noFlyZones.clear();
+        formation.uavs[1].flightMode = FlightMode::ReturningHome;
+
+        check(findCommand(navigation.computeSteering(formation), 2) == nullptr, "Returning UAV not overridden");
+
+        formation.running = false;
+
+        check(navigation.computeSteering(formation).empty(), "Paused simulation has no steering");
+
+        std::cout << "NavigationService tests passed\n";
+        return 0;
+
+    } catch (const std::exception& ex) {
+        std::cerr << "NavigationService test failed: " << ex.what() << '\n';
+        return 1;
+    }
+}

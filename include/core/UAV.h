@@ -1,0 +1,80 @@
+#ifndef UAV_H
+#define UAV_H
+
+#include "core/Battery.h"
+#include "core/CommTransceiver.h"
+#include "core/GpsSensor.h"
+#include "core/SimEntity.h"
+#include "core/UAVState.h"
+
+#include <cstddef>
+#include <functional>
+
+struct UAVSpec;
+struct SteeringCommand;
+
+class UAV : public SimEntity {
+public:
+    using MovementCheck = std::function<bool(Vec2, Vec2)>;
+
+    virtual UAVType getType() const noexcept = 0;
+
+    void update(double dt) override;
+    void stepFlight(double dt, const SteeringCommand* steering, const MovementCheck& allowsMovement);
+    bool advanceMission() noexcept;
+    void updateAlongPath(double dt, const MovementCheck& allowsMovement = {});
+    void updateWithSteering(double dt, Vec2 desiredVelocity, bool avoidanceActive, const MovementCheck& allowsMovement);
+    virtual UAVSnapshot getSnapshot() const;
+    Vec2 getGpsPosition() const;
+    Vec2 getTarget() const noexcept;
+    FlightMode getFlightMode() const noexcept;
+    bool needsBatteryReturn(const std::optional<ReturnEnergyEstimate>& estimate = std::nullopt) const;
+    std::optional<ReturnEnergyEstimate> estimateReturnEnergy(const std::vector<Vec2>& waypoints) const noexcept;
+    bool hasEnergyForReturn(const ReturnEnergyEstimate& estimate) const noexcept;
+    bool hasReturnOrder() const noexcept;
+    bool acceptsRoute() const noexcept;
+    FlightMode previewReturnHome(Vec2 base) const noexcept;
+
+    void setVelocity(Vec2 newVelocity);
+    void setTarget(Vec2 newTarget);
+    void setPlannedPath(std::vector<Vec2> remainingWaypoints, FlightMode routeMode = FlightMode::FollowingRoute);
+    void clearPlannedPath() noexcept;
+    void setFlightMode(FlightMode newMode) noexcept;
+    void setCommStatus(CommStatus newStatus) noexcept;
+    void orderReturnHome(Vec2 base);
+    void enterEmergency(std::string reason) noexcept;
+
+protected:
+    UAV(const UAVSpec& spec, double batteryCapacityWh, double powerDrawWatts = 0.0);
+    void consumeEnergyWh(double amount);
+    virtual double currentPowerWatts() const noexcept;
+    virtual void onMissionTargetChanged(Vec2) noexcept {}
+    virtual void onMissionArrival() noexcept {}
+    virtual std::optional<Vec2> selectNextMissionTarget() noexcept { return std::nullopt; }
+
+private:
+    Vec2 limitVelocity(Vec2 desiredVelocity) const;
+    void changeMissionTarget(Vec2 newTarget) noexcept;
+    void discardPath() noexcept;
+    void completePath(double dt, double arrivalTime);
+    double energyRateWhPerSecond() const noexcept;
+    double poweredTime(double dt) const noexcept;
+    void consumeEnergyForStep(double dt);
+
+    Battery battery;
+    double basePowerWatts;
+    GpsSensor gps;
+    CommTransceiver transceiver;
+    double maxSpeed;
+    double maxTurnRateRadPerSec;
+    double maxAcceleration;
+    Vec2 target;
+    Vec2 velocity;
+    double headingRad = 0.0;
+    UAVState flightState;
+    CommStatus commStatus = CommStatus::Disconnected;
+    std::vector<Vec2> plannedPath;
+    std::size_t nextWaypoint = 0;
+};
+
+#endif

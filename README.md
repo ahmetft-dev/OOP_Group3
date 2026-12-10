@@ -42,6 +42,8 @@ This private repository is used by **CENG 201 Group 3** to collaborate on the Ae
 
 ## Project Status
 
-**Stage 0 – Project Proposal and Repository Setup**
+Core and Navigation include a runnable console demo. The Qt GUI, scenario
+loading, and telemetry and replay remain team integration milestones.
 
-Implementation is planned; the features listed above are not yet completed.
+See the [Core demo and UML](docs/core/README.md) for build commands,
+demo checkpoints, and diagrams of the implemented architecture.
