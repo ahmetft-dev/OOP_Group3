@@ -270,6 +270,11 @@ For successful results:
 - Start and goal are included.
 - reason is empty.
 
+`NavigationService::planPath` removes intermediate points that continue in
+the same direction along a straight segment. It keeps the exact start,
+goal, and turns so the engine can follow the same route without braking at
+every grid cell.
+
 For unsuccessful results:
 
 - success is false.
