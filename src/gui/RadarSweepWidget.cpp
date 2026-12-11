@@ -13,7 +13,7 @@ RadarSweepWidget::RadarSweepWidget(QWidget* parent) : QWidget(parent) {
     sweepTimer_.start(33); // ~30 FPS HUD animasyonu
 }
 
-void RadarSweepWidget::updateFromSnapshot(const WorldSnapshot& snapshot) {
+void RadarSweepWidget::updateFromSnapshot(const GuiWorldSnapshot& snapshot) {
     snapshot_ = snapshot;
     update();
 }

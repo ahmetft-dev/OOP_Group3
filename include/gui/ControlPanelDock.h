@@ -10,7 +10,7 @@ class ControlPanelDock : public QWidget {
     Q_OBJECT
 public:
     explicit ControlPanelDock(QWidget* parent = nullptr);
-    void updateSelectedUav(const UAVSnapshot* uav);
+    void updateSelectedUav(const GuiUAVSnapshot* uav);
 
 signals:
     void modeChanged(InteractionMode mode);

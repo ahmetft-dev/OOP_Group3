@@ -26,7 +26,7 @@ private slots:
 private:
     void applyDarkTheme();
     void setupUi();
-    void updateTelemetryPlaceholder(const WorldSnapshot& s);
+    void updateTelemetryPlaceholder(const GuiWorldSnapshot& s);
 
     ISimulationEngine* engine_ = nullptr;
     QTimer simTimer_;
@@ -38,6 +38,16 @@ private:
     ControlPanelDock* controlPanel_ = nullptr;
     QTableView* telemetryTable_ = nullptr;
     QStandardItemModel* mockTelemetryModel_ = nullptr;
+    QSlider* replaySlider_ = nullptr;
+QVector<GuiWorldSnapshot> replayHistory_;
+bool isScrubbingReplay_ = false;
+
+void renderSnapshot(const GuiWorldSnapshot& s);
+void resetReplayHistory();
+
+// private slots: altına ekle
+void onReplaySliderChanged(int index);
+    
 };
 
 #endif

@@ -11,25 +11,25 @@ UAVGraphicsItem::UAVGraphicsItem(int id, QGraphicsItem* parent)
     setAcceptHoverEvents(true);
 }
 
-void UAVGraphicsItem::updateFromSnapshot(const UAVSnapshot& s) {
+void UAVGraphicsItem::updateFromSnapshot(const GuiUAVSnapshot& s) {
     snapshot_ = s;
     setPos(s.position);
     setRotation(qRadiansToDegrees(s.headingRad));
 
-    auto modeStr = [](FlightMode m) {
+    auto modeStr = [](GuiFlightMode m) {
         switch (m) {
-            case FlightMode::Moving: return "Moving";
-            case FlightMode::Evading: return "Evading";
-            case FlightMode::ReturningHome: return "Returning Home";
-            case FlightMode::Emergency: return "Emergency";
+            case GuiFlightMode::Moving: return "Moving";
+            case GuiFlightMode::Evading: return "Evading";
+            case GuiFlightMode::ReturningHome: return "Returning Home";
+            case GuiFlightMode::Emergency: return "Emergency";
         }
         return "";
     };
-    auto commStr = [](CommStatus c) {
+    auto commStr = [](GuiCommStatus c) {
         switch (c) {
-            case CommStatus::Connected: return "Connected";
-            case CommStatus::Relayed: return "Relayed";
-            case CommStatus::Disconnected: return "Disconnected";
+            case GuiCommStatus::Connected: return "Connected";
+            case GuiCommStatus::Relayed: return "Relayed";
+            case GuiCommStatus::Disconnected: return "Disconnected";
         }
         return "";
     };
@@ -60,20 +60,20 @@ void UAVGraphicsItem::paint(QPainter* painter, const QStyleOptionGraphicsItem*, 
 
     // Tip rengi
     QColor bodyColor = QColor(56, 189, 248); // Recon (Mavi)
-    if (snapshot_.type == UAVType::Cargo) bodyColor = QColor(250, 204, 21); // Sarı
-    else if (snapshot_.type == UAVType::Relay) bodyColor = QColor(168, 85, 247); // Mor
+    if (snapshot_.type == GuiUAVType::Cargo) bodyColor = QColor(250, 204, 21); // Sarı
+    else if (snapshot_.type == GuiUAVType::Relay) bodyColor = QColor(168, 85, 247); // Mor
 
-    if (snapshot_.mode == FlightMode::Emergency) bodyColor = QColor(239, 68, 68);
+    if (snapshot_.mode == GuiFlightMode::Emergency) bodyColor = QColor(239, 68, 68);
 
     painter->setPen(QPen(Qt::white, 1.5));
     painter->setBrush(bodyColor);
 
     // Tip şekli (0 derece = +X yönü)
-    if (snapshot_.type == UAVType::Recon) {
+    if (snapshot_.type == GuiUAVType::Recon) {
         QPolygonF tri;
         tri << QPointF(14, 0) << QPointF(-10, -9) << QPointF(-6, 0) << QPointF(-10, 9);
         painter->drawPolygon(tri);
-    } else if (snapshot_.type == UAVType::Cargo) {
+    } else if (snapshot_.type == GuiUAVType::Cargo) {
         painter->drawRect(QRectF(-10, -8, 20, 16));
         painter->drawLine(10, 0, 14, 0);
     } else {
@@ -89,7 +89,7 @@ void UAVGraphicsItem::paint(QPainter* painter, const QStyleOptionGraphicsItem*, 
     }
 
     // İletişim kopuk uyarısı
-    if (snapshot_.comm == CommStatus::Disconnected) {
+    if (snapshot_.comm == GuiCommStatus::Disconnected) {
         painter->setPen(QPen(QColor(255, 140, 0), 2));
         painter->drawLine(8, -14, 15, -7);
         painter->drawLine(15, -14, 8, -7);

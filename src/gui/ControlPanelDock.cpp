@@ -56,7 +56,7 @@ ControlPanelDock::ControlPanelDock(QWidget* parent) : QWidget(parent) {
     layout->addStretch();
 }
 
-void ControlPanelDock::updateSelectedUav(const UAVSnapshot* uav) {
+void ControlPanelDock::updateSelectedUav(const GuiUAVSnapshot* uav) {
     if (!uav) {
         uavInfoLabel_->setText("İHA seçilmedi.");
         return;

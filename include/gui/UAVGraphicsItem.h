@@ -9,13 +9,13 @@ public:
     explicit UAVGraphicsItem(int id, QGraphicsItem* parent = nullptr);
 
     int uavId() const { return snapshot_.id; }
-    void updateFromSnapshot(const UAVSnapshot& s);
+    void updateFromSnapshot(const GuiUAVSnapshot& s);
 
     QRectF boundingRect() const override;
     void paint(QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget) override;
 
 private:
-    UAVSnapshot snapshot_;
+    GuiUAVSnapshot snapshot_;
 };
 
 #endif

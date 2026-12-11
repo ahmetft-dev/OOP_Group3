@@ -5,22 +5,22 @@
 #include <QVector>
 #include <cmath>
 
-enum class UAVType { Recon, Cargo, Relay };
-enum class FlightMode { Moving, Evading, ReturningHome, Emergency };
-enum class CommStatus { Connected, Relayed, Disconnected };
+enum class GuiUAVType { Recon, Cargo, Relay };
+enum class GuiFlightMode { Moving, Evading, ReturningHome, Emergency };
+enum class GuiCommStatus { Connected, Relayed, Disconnected };
 enum class ZoneType { Radar, NoFly };
 enum class InteractionMode { Select, SetWaypoint, AddRadar, AddNoFly, Pan };
 
-struct UAVSnapshot {
+struct GuiUAVSnapshot {
     int id = 0;
-    UAVType type = UAVType::Recon;
+    GuiUAVType type = GuiUAVType::Recon;
     QPointF position;
     double headingRad = 0.0;
     double speed = 0.0;
     double altitude = 100.0;
     double battery = 100.0;
-    FlightMode mode = FlightMode::Moving;
-    CommStatus comm = CommStatus::Connected;
+    GuiFlightMode mode = GuiFlightMode::Moving;
+    GuiCommStatus comm = GuiCommStatus::Connected;
     QVector<QPointF> plannedPath;
 };
 
@@ -36,11 +36,11 @@ struct ObstacleSnapshot {
     QRectF rect;
 };
 
-struct WorldSnapshot {
+struct GuiWorldSnapshot {
     double width = 800.0;
     double height = 600.0;
     double simTime = 0.0;
-    QVector<UAVSnapshot> uavs;
+    QVector<GuiUAVSnapshot> uavs;
     QVector<ZoneSnapshot> zones;
     QVector<ObstacleSnapshot> obstacles;
 };
@@ -54,7 +54,7 @@ public:
     virtual void reset() = 0;
     virtual bool isRunning() const = 0;
     virtual void step(double dt) = 0;
-    virtual WorldSnapshot getSnapshot() const = 0;
+    virtual GuiWorldSnapshot getSnapshot() const = 0;
 
     virtual void setTarget(int uavId, const QPointF& point) = 0;
     virtual void addThreat(const ZoneSnapshot& zone) = 0;
@@ -75,7 +75,7 @@ public:
     void reset() override {
         running_ = false;
         nextZoneId_ = 100;
-        world_ = WorldSnapshot{};
+        world_ = GuiWorldSnapshot{};
         world_.width = 800.0;
         world_.height = 600.0;
         world_.simTime = 0.0;
@@ -84,14 +84,14 @@ public:
         world_.zones.push_back({1, ZoneType::Radar, QPointF(550, 200), 90.0});
         world_.zones.push_back({2, ZoneType::NoFly, QPointF(220, 420), 70.0});
 
-        const UAVType types[6] = {
-            UAVType::Recon, UAVType::Recon,
-            UAVType::Cargo, UAVType::Cargo,
-            UAVType::Relay, UAVType::Relay
+        const GuiUAVType types[6] = {
+            GuiUAVType::Recon, GuiUAVType::Recon,
+            GuiUAVType::Cargo, GuiUAVType::Cargo,
+            GuiUAVType::Relay, GuiUAVType::Relay
         };
 
         for (int i = 0; i < 6; ++i) {
-            UAVSnapshot u;
+            GuiUAVSnapshot u;
             u.id = i + 1;
             u.type = types[i];
             u.position = QPointF(80.0 + i * 35.0, 90.0 + i * 75.0);
@@ -99,8 +99,8 @@ public:
             u.speed = 35.0 + i * 4.0;
             u.altitude = 120.0 + i * 20.0;
             u.battery = (i == 3) ? 18.0 : (95.0 - i * 8.0);
-            u.mode = (i == 3) ? FlightMode::ReturningHome : FlightMode::Moving;
-            u.comm = (i == 5) ? CommStatus::Disconnected : (i == 4 ? CommStatus::Relayed : CommStatus::Connected);
+            u.mode = (i == 3) ? GuiFlightMode::ReturningHome : GuiFlightMode::Moving;
+            u.comm = (i == 5) ? GuiCommStatus::Disconnected : (i == 4 ? GuiCommStatus::Relayed : GuiCommStatus::Connected);
             u.plannedPath = { u.position, QPointF(680.0, 80.0 + i * 80.0) };
             world_.uavs.push_back(u);
         }
@@ -123,11 +123,11 @@ public:
                 }
             }
             u.battery = std::max(0.0, u.battery - 0.15 * dt);
-            if (u.battery < 20.0) u.mode = FlightMode::Emergency;
+            if (u.battery < 20.0) u.mode = GuiFlightMode::Emergency;
         }
     }
 
-    WorldSnapshot getSnapshot() const override { return world_; }
+    GuiWorldSnapshot getSnapshot() const override { return world_; }
 
     void setTarget(int uavId, const QPointF& point) override {
         for (auto& u : world_.uavs) {
@@ -166,5 +166,5 @@ public:
 private:
     bool running_ = false;
     int nextZoneId_ = 100;
-    WorldSnapshot world_;
+    GuiWorldSnapshot world_;
 };

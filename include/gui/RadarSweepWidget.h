@@ -10,7 +10,7 @@ class RadarSweepWidget : public QWidget {
     Q_OBJECT
 public:
     explicit RadarSweepWidget(QWidget* parent = nullptr);
-    void updateFromSnapshot(const WorldSnapshot& snapshot);
+    void updateFromSnapshot(const GuiWorldSnapshot& snapshot);
     void setActive(bool active);
 
 protected:
@@ -19,7 +19,7 @@ protected:
 private:
     QTimer sweepTimer_;
     double sweepAngle_ = 0.0;
-    WorldSnapshot snapshot_;
+    GuiWorldSnapshot snapshot_;
 };
 
 #endif

@@ -1,13 +1,13 @@
 #include <QApplication>
 #include "..\..\include\gui\MainWindow.h"
-#include "..\..\include\gui\SimulationTypes.h"
+#include "..\..\include\gui\CoreEngineAdapter.h"
 
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
 
-    MockSimulationEngine mockEngine;
+    CoreEngineAdapter engine;
     MainWindow w;
-    w.bindEngine(&mockEngine);
+    w.bindEngine(&engine);
     w.show();
 
     return app.exec();

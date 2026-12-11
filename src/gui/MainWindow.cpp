@@ -75,12 +75,28 @@ void MainWindow::setupUi() {
     telemetryTable_->setModel(mockTelemetryModel_);
     telemetryTable_->setMaximumHeight(160);
 
-    auto* replaySlider = new QSlider(Qt::Horizontal, bottomContainer);
-    replaySlider->setRange(0, 100);
+    replaySlider_ = new QSlider(Qt::Horizontal, this); // bottomWidget yoksa this kalabilir
+replaySlider_->setRange(0, 0);
+replaySlider_->setEnabled(false);
+bottomLayout->addWidget(replaySlider_); // kendi alt dock layout değişkeninin adını kullan
+
+connect(replaySlider_, &QSlider::sliderPressed, this, [this]() {
+    isScrubbingReplay_ = true;
+    if (engine_ && engine_->isRunning()) {
+        engine_->pause();
+        if (radarWidget_) radarWidget_->setActive(false);
+    }
+});
+
+connect(replaySlider_, &QSlider::sliderReleased, this, [this]() {
+    isScrubbingReplay_ = false;
+});
+
+connect(replaySlider_, &QSlider::valueChanged, this, &MainWindow::onReplaySliderChanged);
 
     bottomLayout->addWidget(telemetryTable_);
     bottomLayout->addWidget(new QLabel("Replay Zaman Çizelgesi:", bottomContainer));
-    bottomLayout->addWidget(replaySlider);
+    bottomLayout->addWidget(replaySlider_);
     bottomDock->setWidget(bottomContainer);
     addDockWidget(Qt::BottomDockWidgetArea, bottomDock);
 
@@ -128,21 +144,8 @@ void MainWindow::onSimulationTick() {
     }
 }
 
-void MainWindow::refreshSnapshot() {
-    if (!engine_) return;
-    const WorldSnapshot s = engine_->getSnapshot();
-    mapScene_->renderWorld(s);
-    radarWidget_->updateFromSnapshot(s);
-    updateTelemetryPlaceholder(s);
 
-    const UAVSnapshot* selected = nullptr;
-    for (const auto& u : s.uavs) {
-        if (u.id == selectedUavId_) { selected = &u; break; }
-    }
-    controlPanel_->updateSelectedUav(selected);
-}
-
-void MainWindow::updateTelemetryPlaceholder(const WorldSnapshot& s) {
+void MainWindow::updateTelemetryPlaceholder(const GuiWorldSnapshot& s) {
     mockTelemetryModel_->setRowCount(s.uavs.size());
     for (int i = 0; i < s.uavs.size(); ++i) {
         const auto& u = s.uavs[i];
@@ -164,4 +167,57 @@ void MainWindow::onLoadJson() {
         refreshSnapshot();
         statusBar()->showMessage("Senaryo yüklendi: " + path, 3000);
     }
+}
+void MainWindow::renderSnapshot(const GuiWorldSnapshot& s) {
+    if (mapScene_) mapScene_->renderWorld(s);
+    if (radarWidget_) radarWidget_->updateFromSnapshot(s);
+    updateTelemetryPlaceholder(s);
+
+    if (controlPanel_) {
+        const GuiUAVSnapshot* selected = nullptr;
+        for (const auto& u : s.uavs) {
+            if (u.id == selectedUavId_) {
+                selected = &u;
+                break;
+            }
+        }
+        controlPanel_->updateSelectedUav(selected);
+    }
+}
+
+void MainWindow::resetReplayHistory() {
+    replayHistory_.clear();
+    if (replaySlider_) {
+        QSignalBlocker blocker(replaySlider_);
+        replaySlider_->setRange(0, 0);
+        replaySlider_->setValue(0);
+        replaySlider_->setEnabled(false);
+    }
+}
+
+void MainWindow::refreshSnapshot() {
+    if (!engine_) return;
+    const GuiWorldSnapshot s = engine_->getSnapshot();
+    renderSnapshot(s);
+
+    // İlk kareyi veya simülasyon çalışırken yeni kareleri kaydet
+    if (!isScrubbingReplay_ && (replayHistory_.isEmpty() || engine_->isRunning())) {
+        if (replayHistory_.size() >= 3000) {
+            replayHistory_.pop_front();
+        }
+        replayHistory_.push_back(s);
+
+        if (replaySlider_) {
+            QSignalBlocker blocker(replaySlider_);
+            const int lastIdx = replayHistory_.size() - 1;
+            replaySlider_->setEnabled(lastIdx > 0);
+            replaySlider_->setRange(0, lastIdx);
+            replaySlider_->setValue(lastIdx);
+        }
+    }
+}
+
+void MainWindow::onReplaySliderChanged(int index) {
+    if (index < 0 || index >= replayHistory_.size()) return;
+    renderSnapshot(replayHistory_[index]);
 }

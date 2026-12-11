@@ -19,7 +19,7 @@ void TacticalMapScene::setSelectedUavId(int uavId) {
     }
 }
 
-void TacticalMapScene::renderWorld(const WorldSnapshot& s) {
+void TacticalMapScene::renderWorld(const GuiWorldSnapshot& s) {
     if (sceneRect().width() != s.width || sceneRect().height() != s.height) {
         setSceneRect(0, 0, s.width, s.height);
     }

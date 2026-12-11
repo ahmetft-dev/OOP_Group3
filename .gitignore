@@ -17,3 +17,5 @@ cmake-build-*/
 # Python cache
 __pycache__/
 build_gui_test/
+
+build_all/

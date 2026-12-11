@@ -14,7 +14,7 @@ class TacticalMapScene : public QGraphicsScene {
 public:
     explicit TacticalMapScene(QObject* parent = nullptr);
 
-    void renderWorld(const WorldSnapshot& snapshot);
+    void renderWorld(const GuiWorldSnapshot& snapshot);
     void setInteractionMode(InteractionMode mode);
     void setSelectedUavId(int uavId);
     void setDefaultZoneRadius(double radius) { defaultZoneRadius_ = radius; }
