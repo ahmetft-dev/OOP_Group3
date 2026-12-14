@@ -31,6 +31,7 @@ public:
     void applyCommStatusUpdates(const std::vector<CommStatusUpdate>& updates);
     void applyRelayAssignments(const std::vector<RelayAssignment>& assignments);
     void addThreat(const ThreatZone& threat);
+    void addObstacle(const ZoneSpec& obstacle);
     void addNoFlyZone(const ZoneSpec& zone);
     void changeFormation(FormationType formation);
 
@@ -77,6 +78,7 @@ private:
     PathPlanner pathPlanner;
     std::vector<RuntimeUav> uavs;
     std::vector<ThreatZone> threats;
+    std::vector<ZoneSpec> obstacles;
     std::vector<ZoneSpec> noFlyZones;
     FormationType formation = FormationType::None;
     double simTimeSec = 0.0;

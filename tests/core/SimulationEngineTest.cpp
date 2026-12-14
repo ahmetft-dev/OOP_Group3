@@ -101,15 +101,22 @@ void testCommandsAndReset() {
     engine.addThreat({"radar-new", {180.0, 80.0}, 8.0, 1.0});
     check(engine.getSnapshot().mapRevision == 1, "Adding a threat should increment the map revision.");
     engine.addNoFlyZone({"restricted-new", ZoneShape::Rectangle, {90.0, 40.0}, 14.0, 11.0, 0.0});
+    const ZoneSpec obstacle{"obstacle-new", ZoneShape::Circle, {200.0, 40.0}, 0.0, 0.0, 8.0};
+    engine.addObstacle(obstacle);
+    expectException<std::invalid_argument>([&] { engine.addNoFlyZone(obstacle); });
 
     WorldSnapshot changed = engine.getSnapshot();
-    check(changed.mapRevision == 2 && changed.threats.size() == 2 && changed.noFlyZones.size() == 2,
-          "Both map changes should appear in the snapshot.");
+    check(changed.mapRevision == 3 && changed.threats.size() == 2 && changed.noFlyZones.size() == 2 &&
+          changed.obstacles.size() == 2 && changed.obstacles.back().id == obstacle.id,
+          "All three map changes should appear in distinct lists in the snapshot.");
     check(changed.formation == FormationType::Circle && changed.uavs[1].target.x == 50.0 &&
           changed.uavs[0].target.x == 140.0, "Commands should change only the selected UAV and formation.");
     changed.uavs[1].target.x = -1.0;
     changed.noFlyZones.clear();
-    check(engine.getSnapshot().uavs[1].target.x == 50.0 && engine.getSnapshot().noFlyZones.size() == 2,
+    changed.obstacles.clear();
+    const WorldSnapshot afterSnapshotEdit = engine.getSnapshot();
+    check(afterSnapshotEdit.uavs[1].target.x == 50.0 && afterSnapshotEdit.noFlyZones.size() == 2 &&
+          afterSnapshotEdit.obstacles.size() == 2,
           "Editing a snapshot should never change the engine.");
 
     engine.start();
@@ -138,12 +145,19 @@ void testInvalidInputs() {
     expectException<std::invalid_argument>([&] {
         engine.addNoFlyZone({"bad-circle", ZoneShape::Circle, {80.0, 80.0}, 0.0, 0.0, -1.0});
     });
+    expectException<std::invalid_argument>([&] {
+        engine.addObstacle({"bad-obstacle", ZoneShape::Rectangle, {80.0, 80.0}, 0.0, 4.0, 0.0});
+    });
+    expectException<std::invalid_argument>([&] {
+        engine.addObstacle({"radar-start", ZoneShape::Rectangle, {80.0, 80.0}, 4.0, 4.0, 0.0});
+    });
     expectException<std::invalid_argument>([&] { engine.changeFormation(static_cast<FormationType>(42)); });
 
     const WorldSnapshot unchanged = engine.getSnapshot();
     check(unchanged.simTimeSec == 0.0 && unchanged.uavs[1].batteryPct == 90.0 &&
           unchanged.uavs[1].target.x == 140.0 && unchanged.formation == FormationType::V &&
-          unchanged.mapRevision == 0 && unchanged.threats.size() == 1 && unchanged.noFlyZones.size() == 1,
+          unchanged.mapRevision == 0 && unchanged.threats.size() == 1 && unchanged.noFlyZones.size() == 1 &&
+          unchanged.obstacles.size() == 1,
           "Invalid commands should leave the simulation state unchanged.");
 
     Scenario duplicate = makeScenario();
@@ -797,10 +811,10 @@ void testIdleAndCompletedFlightModes() {
 
 void testMovementConstraints() {
     Scenario scenario = makeScenario();
-    scenario.obstacles.push_back({"near-wall", ZoneShape::Rectangle, {34.0, 18.0}, 4.0, 4.0, 0.0});
     scenario.noFlyZones.push_back({"near-circle", ZoneShape::Circle, {20.0, 36.0}, 0.0, 0.0, 3.0});
     SimulationEngine engine(scenario);
     engine.start();
+    engine.addObstacle({"near-wall", ZoneShape::Rectangle, {34.0, 18.0}, 4.0, 4.0, 0.0});
     for (const Vec2 requested : {Vec2{-24.0, 0.0}, Vec2{24.0, 0.0}, Vec2{0.0, 24.0}}) {
         engine.step(1.25, {{21, requested, false}});
         const UAVSnapshot stopped = engine.getSnapshot().uavs[0];

@@ -192,6 +192,8 @@ void setTarget(int uavId, Vec2 target);
 
 void addThreat(const ThreatZone& threat);
 
+void addObstacle(const ZoneSpec& obstacle);
+
 void addNoFlyZone(const ZoneSpec& zone);
 
 void changeFormation(FormationType formation);
@@ -244,6 +246,7 @@ WorldSnapshot getSnapshot() const;
 
 void setTarget(int uavId, Vec2 target);
 void addThreat(const ThreatZone& threat);
+void addObstacle(const ZoneSpec& obstacle);
 void addNoFlyZone(const ZoneSpec& zone);
 void changeFormation(FormationType formation);
 ```
@@ -446,6 +449,11 @@ mapRevision.
 
 MapChange contains the complete updated lists of
 threats, obstacles and no-fly zones.
+
+`NavigationRuntime::addObstacle` adds a rectangle or circle to the live map.
+Its position, dimensions and ID follow the geometry contract. It immediately
+invalidates existing routes, and the next running step replans on the updated
+map. Reset restores the initial obstacle list.
 
 Target changes request new paths independently.
 
