@@ -1,0 +1,10 @@
+/build/
+/build-*/
+/cmake-build-*/
+*.o
+*.obj
+*.exe
+*.app/
+*.user
+*.user.*
+.DS_Store
