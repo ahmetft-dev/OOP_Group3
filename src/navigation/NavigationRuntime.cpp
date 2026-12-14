@@ -43,6 +43,10 @@ void NavigationRuntime::addThreat(const ThreatZone& threat) {
     engine_.addThreat(threat);
 }
 
+void NavigationRuntime::addObstacle(const ZoneSpec& obstacle) {
+    engine_.addObstacle(obstacle);
+}
+
 void NavigationRuntime::addNoFlyZone(const ZoneSpec& zone) {
     engine_.addNoFlyZone(zone);
 }

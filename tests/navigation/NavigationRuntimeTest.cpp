@@ -134,6 +134,50 @@ void testStraightRouteKeepsMovingBetweenGridCells() {
           "The UAV crosses the grid and stops at the exact goal");
 }
 
+void testLiveObstacleReplansRoute() {
+    Scenario scenario;
+    scenario.map = {180.0, 100.0, 10.0};
+    scenario.base.position = {5.0, 5.0};
+    const Vec2 goal{145.0, 55.0};
+    scenario.uavs.push_back(makeUav(1, UAVType::Cargo, {25.0, 55.0}, goal));
+
+    NavigationRuntime runtime(scenario);
+    runtime.start();
+    runtime.step(0.25);
+    const auto before = runtime.getSnapshot();
+    check(before.uavs.front().speed > 0.0 && before.uavs.front().plannedPath.size() == 1,
+          "The UAV starts along a straight route before the obstacle appears");
+
+    runtime.addObstacle({"live-wall", ZoneShape::Rectangle, {65.0, 40.0}, 30.0, 30.0, 0.0});
+    const auto changed = runtime.getSnapshot();
+    check(changed.running && changed.simTimeSec == before.simTimeSec && changed.mapRevision == 1 &&
+          changed.obstacles.size() == 1 && changed.noFlyZones.empty() &&
+          changed.uavs.front().plannedPath.empty(),
+          "Adding an obstacle publishes the map change and invalidates the route immediately");
+
+    runtime.step(0.05);
+    auto uav = runtime.getSnapshot().uavs.front();
+    check(uav.plannedPath.size() > 1 && uav.plannedPath.back().distanceTo(goal) == 0.0,
+          "The runtime replans around the live wall toward the original goal");
+    for (int tick = 0; tick < 300 && uav.flightMode != FlightMode::Completed; ++tick) {
+        runtime.step(0.05);
+        uav = runtime.getSnapshot().uavs.front();
+        const Vec2 p = uav.position;
+        check(p.x < 65.0 || p.x > 95.0 || p.y < 40.0 || p.y > 70.0,
+              "The UAV stays outside the added obstacle");
+    }
+    check(uav.flightMode == FlightMode::Completed && uav.position.distanceTo(goal) == 0.0,
+          "The UAV reaches the original goal after taking a detour");
+
+    runtime.reset();
+    const auto reset = runtime.getSnapshot();
+    check(reset.obstacles.empty() && reset.mapRevision == 0, "Reset removes the live wall");
+    runtime.start();
+    runtime.step(0.05);
+    check(runtime.getSnapshot().uavs.front().plannedPath.size() == 1,
+          "The original straight route is restored after reset");
+}
+
 void testRelayLifecycle() {
     Scenario scenario;
     scenario.map = {300.0, 150.0, 10.0};
@@ -339,6 +383,7 @@ int main() {
     try {
         testLifecycleAndReplanning();
         testStraightRouteKeepsMovingBetweenGridCells();
+        testLiveObstacleReplansRoute();
         testRelayLifecycle();
         testReconPatrolRequestsNextNavigationRoute();
         testReturnRouteBecomesUnavailable();

@@ -139,14 +139,14 @@ void demonstrateReturnAndEmergency() {
     const auto beforeClosure = runtime.getSnapshot().uavs.front();
     require(beforeClosure.flightMode == FlightMode::ReturningHome && !beforeClosure.plannedPath.empty(),
             "Reset did not restore the available return.");
-    runtime.addNoFlyZone({"closed-corridor", ZoneShape::Rectangle, {45.0, 0.0}, 10.0, 100.0, 0.0});
+    runtime.addObstacle({"closed-corridor", ZoneShape::Rectangle, {45.0, 0.0}, 10.0, 100.0, 0.0});
     runtime.step(simulationStep);
     const auto stopped = runtime.getSnapshot().uavs.front();
     require(stopped.flightMode == FlightMode::Emergency && stopped.emergencyReason &&
             !stopped.emergencyReason->empty() && stopped.speed == 0.0 &&
             stopped.plannedPath.empty() && stopped.position.distanceTo(beforeClosure.position) == 0.0,
             "An unavailable return should stop the UAV with an Emergency reason.");
-    std::cout << "Emergency after the map change: " << *stopped.emergencyReason << '\n';
+    std::cout << "Emergency after adding a physical obstacle: " << *stopped.emergencyReason << '\n';
 }
 
 } // namespace
