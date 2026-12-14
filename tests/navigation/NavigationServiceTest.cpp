@@ -72,6 +72,22 @@ int main() {
         check(!path.waypoints.empty(), "Path has waypoints");
         check(path.waypoints.front().distanceTo(start) < 1e-9, "Path includes start");
         check(path.waypoints.back().distanceTo(goal) < 1e-9, "Path includes goal");
+        check(path.waypoints.size() == 4 &&
+              path.waypoints[1].distanceTo({25.0, 25.0}) == 0.0 &&
+              path.waypoints[2].distanceTo({105.0, 25.0}) == 0.0,
+              "Straight runs are compacted while turns at off-center endpoints are preserved");
+
+        const auto horizontal = navigation.planPath({25.0, 25.0}, {105.0, 25.0});
+        check(horizontal.success && horizontal.waypoints.size() == 2,
+              "A straight horizontal route contains only its endpoints");
+        const auto diagonal = navigation.planPath({25.0, 25.0}, {105.0, 105.0});
+        check(diagonal.success && diagonal.waypoints.size() == 2,
+              "A straight diagonal route contains only its endpoints");
+
+        const auto reverses = navigation.planPath({25.0, 25.0}, {101.0, 25.0});
+        check(reverses.success && reverses.waypoints.size() == 3 &&
+              reverses.waypoints[1].distanceTo({105.0, 25.0}) == 0.0,
+              "A reversal is preserved even on the same line");
 
         ZoneSpec blockedGoal;
         blockedGoal.id = "blocked-goal";

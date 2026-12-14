@@ -102,6 +102,38 @@ void testLifecycleAndReplanning() {
           "Route planning works after reset");
 }
 
+void testStraightRouteKeepsMovingBetweenGridCells() {
+    Scenario scenario;
+    scenario.map = {300.0, 200.0, 10.0};
+    scenario.base.position = {5.0, 5.0};
+    const Vec2 start{25.0, 45.0};
+    const Vec2 goal{125.0, 45.0};
+    scenario.uavs.push_back(makeUav(1, UAVType::Cargo, start, goal));
+
+    NavigationRuntime runtime(scenario);
+    runtime.start();
+    runtime.step(0.05);
+    auto uav = runtime.getSnapshot().uavs.front();
+    check(uav.plannedPath.size() == 1 && uav.plannedPath.front().distanceTo(goal) == 0.0,
+          "The runtime follows a single leg across a straight grid route");
+
+    bool passedFirstCell = false;
+    for (int tick = 0; tick < 200 && uav.flightMode != FlightMode::Completed; ++tick) {
+        const double previousX = uav.position.x;
+        runtime.step(0.05);
+        uav = runtime.getSnapshot().uavs.front();
+        check(uav.position.x >= previousX && uav.position.x <= goal.x && uav.position.y == start.y,
+              "The UAV stays on the straight route without overshooting");
+        if (previousX < 35.0 && uav.position.x >= 35.0) {
+            check(uav.speed > 19.0, "The UAV crosses an intermediate cell at cruising speed");
+            passedFirstCell = true;
+        }
+    }
+    check(passedFirstCell && uav.flightMode == FlightMode::Completed &&
+          uav.position.distanceTo(goal) == 0.0 && uav.speed == 0.0,
+          "The UAV crosses the grid and stops at the exact goal");
+}
+
 void testRelayLifecycle() {
     Scenario scenario;
     scenario.map = {300.0, 150.0, 10.0};
@@ -149,6 +181,59 @@ void testRelayLifecycle() {
           "Reset clears relay assignment");
     check(snapshot.uavs[1].commStatus == CommStatus::Disconnected,
           "Reset clears communication status");
+}
+
+void testReconPatrolRequestsNextNavigationRoute() {
+    Scenario scenario;
+    scenario.map = {100.0, 100.0, 10.0};
+    scenario.base.position = {5.0, 25.0};
+    const Vec2 first{25.0, 25.0};
+    const Vec2 second{45.0, 25.0};
+    UAVSpec spec = makeUav(1, UAVType::Recon, {15.0, 25.0}, {85.0, 85.0});
+    spec.patrolWaypoints = {first, second};
+    scenario.uavs.push_back(spec);
+
+    NavigationRuntime runtime(scenario);
+    runtime.start();
+    runtime.step(0.05);
+    const UAVSnapshot outbound = runtime.getSnapshot().uavs.front();
+    check(!outbound.plannedPath.empty() && outbound.plannedPath.back().distanceTo(first) == 0.0,
+          "Navigation should plan to the first patrol point.");
+
+    runtime.step(3.0);
+    const UAVSnapshot arrived = runtime.getSnapshot().uavs.front();
+    check(arrived.position.distanceTo(first) == 0.0 && arrived.recon &&
+          arrived.recon->patrolWaypointIndex == 1 && arrived.target.distanceTo(second) == 0.0,
+          "Recon should reach the first point and select the next one.");
+
+    runtime.step(0.05);
+    const UAVSnapshot next = runtime.getSnapshot().uavs.front();
+    check(!next.plannedPath.empty() && next.plannedPath.back().distanceTo(second) == 0.0,
+          "Navigation should plan the next patrol leg on the next step.");
+}
+
+void testReturnRouteBecomesUnavailable() {
+    Scenario scenario;
+    scenario.map = {100.0, 100.0, 10.0};
+    scenario.base.position = {15.0, 45.0};
+    UAVSpec spec = makeUav(1, UAVType::Recon, {85.0, 45.0}, {85.0, 65.0});
+    spec.batteryPct = 19.0;
+    scenario.uavs.push_back(spec);
+
+    NavigationRuntime runtime(scenario);
+    runtime.start();
+    runtime.step(0.05);
+    const UAVSnapshot returning = runtime.getSnapshot().uavs.front();
+    check(returning.flightMode == FlightMode::ReturningHome && returning.returnEnergy &&
+          !returning.plannedPath.empty(), "Runtime plans and budgets an available return route");
+
+    runtime.addNoFlyZone({"barrier", ZoneShape::Rectangle, {45.0, 0.0}, 10.0, 100.0, 0.0});
+    runtime.step(0.05);
+    const UAVSnapshot stopped = runtime.getSnapshot().uavs.front();
+    check(stopped.flightMode == FlightMode::Emergency && stopped.emergencyReason &&
+          !stopped.emergencyReason->empty() && stopped.plannedPath.empty() &&
+          stopped.speed == 0.0 && stopped.position.distanceTo(returning.position) == 0.0,
+          "Runtime reports an unreachable base after the map changes");
 }
 
 void testCollisionAvoidance() {
@@ -253,7 +338,10 @@ void testExternalCommands() {
 int main() {
     try {
         testLifecycleAndReplanning();
+        testStraightRouteKeepsMovingBetweenGridCells();
         testRelayLifecycle();
+        testReconPatrolRequestsNextNavigationRoute();
+        testReturnRouteBecomesUnavailable();
         testCollisionAvoidance();
         testExternalCommands();
 

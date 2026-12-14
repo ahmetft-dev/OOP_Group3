@@ -1,14 +1,18 @@
 #include "core/UAV.h"
+#include "core/FlightBehavior.h"
 #include "io/Scenario.h"
+#include "navigation/NavigationTypes.h"
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
 namespace {
 
 constexpr double secondsPerHour = 3600.0;
+constexpr double returnReserveRatio = 0.20;
 constexpr double twoPi = 6.28318530717958647692;
 constexpr double headingTolerance = 1e-12;
 
@@ -97,12 +101,25 @@ WaypointStep advanceToWaypoint(double distance, double speed, double speedLimit,
     return {{ramp.distance + ramp.speed * cruiseElapsed + brake.distance, brake.speed}, dt, false};
 }
 
+const FlightBehavior& selectFlightBehavior(bool returningHome, const SteeringCommand* steering) {
+    static const PatrolBehavior patrol;
+    static const EvadeBehavior evade;
+    static const ReturnToBaseBehavior returnToBase;
+    if (returningHome) {
+        return returnToBase;
+    }
+    if (steering && steering->avoidanceActive) {
+        return evade;
+    }
+    return patrol;
+}
+
 } // namespace
 
 UAV::UAV(const UAVSpec& spec, double batteryCapacityWh, double powerDrawWatts)
     : SimEntity(spec.id, spec.position),
       battery(batteryCapacityWh, spec.batteryPct),
-      powerWhPerSecond(powerDrawWatts / secondsPerHour),
+      basePowerWatts(powerDrawWatts),
       gps(spec.position),
       transceiver(spec.commRange),
       maxSpeed(spec.maxSpeed),
@@ -122,10 +139,16 @@ UAV::UAV(const UAVSpec& spec, double batteryCapacityWh, double powerDrawWatts)
     if (!isFinitePoint(target)) {
         throw std::invalid_argument("UAV target must have finite coordinates.");
     }
+    if (battery.isEmpty()) {
+        flightState.depleteBattery();
+    }
 }
 
 void UAV::update(double dt) {
     validateTimeStep(dt);
+    if (flightState.isStopped()) {
+        return;
+    }
     const Vec2 nextPosition = getPosition() + velocity * poweredTime(dt);
     // GPS rejects non-finite coordinates before the entity position is changed.
     gps.update(nextPosition);
@@ -133,11 +156,36 @@ void UAV::update(double dt) {
     consumeEnergyForStep(dt);
 }
 
+void UAV::stepFlight(double dt, const SteeringCommand* steering, const MovementCheck& allowsMovement) {
+    const bool returningHome = flightState.hasReturnOrder();
+    const SteeringCommand* request = returningHome || flightState.acceptsSteering() ? steering : nullptr;
+    const FlightBehavior& behavior = selectFlightBehavior(returningHome, request);
+    const FlightMotion motion = behavior.computeDesiredMotion(request);
+    if (motion.kind == FlightMotionKind::FollowRoute) {
+        updateAlongPath(dt, allowsMovement);
+    } else {
+        updateWithSteering(dt, motion.desiredVelocity, motion.kind == FlightMotionKind::Evade, allowsMovement);
+    }
+}
+
+bool UAV::advanceMission() noexcept {
+    if (flightState.mode() != FlightMode::Completed || hasReturnOrder()) {
+        return false;
+    }
+    const auto next = selectNextMissionTarget();
+    if (!next) {
+        return false;
+    }
+    changeMissionTarget(*next);
+    return true;
+}
+
 void UAV::updateAlongPath(double dt, const MovementCheck& allowsMovement) {
     validateTimeStep(dt);
-    if (flightMode == FlightMode::Evading) {
-        flightMode = plannedPath.empty() ? FlightMode::Idle : FlightMode::FollowingRoute;
+    if (flightState.isStopped()) {
+        return;
     }
+    flightState.resumeRoute(!plannedPath.empty());
     if (plannedPath.empty()) {
         velocity = {};
         update(dt);
@@ -205,7 +253,9 @@ void UAV::updateAlongPath(double dt, const MovementCheck& allowsMovement) {
         position = nextPosition;
         pathVelocity = direction * step.travel.speed;
         remainingTime -= step.elapsed;
-        if (step.arrived) {
+        // The position can round to the waypoint at the end of a braking step.
+        if (step.arrived || position.distanceTo(waypoint) == 0.0) {
+            pathVelocity = {};
             ++reached;
         } else {
             break;
@@ -215,25 +265,20 @@ void UAV::updateAlongPath(double dt, const MovementCheck& allowsMovement) {
     gps.update(position);
     setPosition(position);
     headingRad = pathHeading;
-    const bool returnedHome = reached == plannedPath.size() && flightMode == FlightMode::ReturningHome;
     if (reached == plannedPath.size()) {
-        clearPlannedPath();
-        flightMode = FlightMode::Completed;
+        completePath(dt, poweredSeconds - remainingTime);
     } else {
         nextWaypoint = reached;
         velocity = pathVelocity;
-    }
-    consumeEnergyForStep(returnedHome ? poweredSeconds - remainingTime : dt);
-    if (returnedHome) {
-        flightMode = FlightMode::Completed;
+        consumeEnergyForStep(dt);
     }
 }
 
 void UAV::updateWithSteering(double dt, Vec2 desiredVelocity, bool avoidanceActive, const MovementCheck& allowsMovement) {
     validateTimeStep(dt);
     const Vec2 requested = limitVelocity(desiredVelocity);
-    if (battery.isEmpty()) {
-        consumeEnergyForStep(dt);
+    if (!flightState.acceptsSteering()) {
+        updateAlongPath(dt, allowsMovement);
         return;
     }
 
@@ -246,13 +291,12 @@ void UAV::updateWithSteering(double dt, Vec2 desiredVelocity, bool avoidanceActi
     const Vec2 start = getPosition();
     std::size_t reached = skipReachedWaypoints(nextWaypoint, start);
     if (!plannedPath.empty() && reached == plannedPath.size()) {
-        clearPlannedPath();
-        flightMode = FlightMode::Completed;
-        consumeEnergyForStep(dt);
+        completePath(dt, 0.0);
         return;
     }
 
     const double travelTime = poweredTime(dt);
+    double arrivalTime = travelTime;
     const double requestedSpeed = requested.length();
     const double nextHeading = requestedSpeed > 0.0 ?
         turnToward(headingRad, std::atan2(requested.y, requested.x), maxTurnRateRadPerSec * travelTime) :
@@ -270,6 +314,7 @@ void UAV::updateWithSteering(double dt, Vec2 desiredVelocity, bool avoidanceActi
             const WaypointStep step = advanceToWaypoint(
                 distance, speed, requestedSpeed, maxAcceleration, travelTime);
             travel = step.travel;
+            arrivalTime = step.elapsed;
             end = step.arrived ? waypoint : start + offset * std::min(1.0, travel.distance / distance);
         }
     }
@@ -285,14 +330,11 @@ void UAV::updateWithSteering(double dt, Vec2 desiredVelocity, bool avoidanceActi
 
     nextWaypoint = skipReachedWaypoints(reached, getPosition());
     if (!plannedPath.empty() && nextWaypoint == plannedPath.size()) {
-        clearPlannedPath();
-        flightMode = FlightMode::Completed;
-    } else if (avoidanceActive) {
-        flightMode = FlightMode::Evading;
+        completePath(dt, arrivalTime);
     } else {
-        flightMode = plannedPath.empty() ? FlightMode::Idle : FlightMode::FollowingRoute;
+        flightState.finishSteering(!plannedPath.empty(), avoidanceActive);
+        consumeEnergyForStep(dt);
     }
-    consumeEnergyForStep(dt);
 }
 
 UAVSnapshot UAV::getSnapshot() const {
@@ -303,13 +345,17 @@ UAVSnapshot UAV::getSnapshot() const {
     snapshot.headingRad = headingRad;
     snapshot.speed = velocity.length();
     snapshot.batteryPct = battery.percentage();
-    snapshot.flightMode = flightMode;
+    snapshot.flightMode = flightState.mode();
     snapshot.commStatus = commStatus;
     snapshot.plannedPath.assign(plannedPath.begin() + nextWaypoint, plannedPath.end());
     snapshot.velocity = velocity;
     snapshot.target = target;
     snapshot.maxSpeed = maxSpeed;
     snapshot.commRange = transceiver.getRange();
+    const auto emergencyReason = flightState.emergencyReason();
+    if (!emergencyReason.empty()) {
+        snapshot.emergencyReason.emplace(emergencyReason);
+    }
     return snapshot;
 }
 
@@ -322,11 +368,63 @@ Vec2 UAV::getTarget() const noexcept {
 }
 
 FlightMode UAV::getFlightMode() const noexcept {
-    return flightMode;
+    return flightState.mode();
 }
 
-bool UAV::needsBatteryReturn() const {
-    return !battery.isEmpty() && battery.isLow();
+bool UAV::needsBatteryReturn(const std::optional<ReturnEnergyEstimate>& estimate) const {
+    const double budgetWh = estimate ? estimate->requiredWh + estimate->reserveWh :
+        battery.getCapacityWh() * returnReserveRatio;
+    return acceptsRoute() && !hasReturnOrder() && battery.remainingEnergyWh() <= budgetWh;
+}
+
+std::optional<ReturnEnergyEstimate> UAV::estimateReturnEnergy(const std::vector<Vec2>& waypoints) const noexcept {
+    // Installing a route resets velocity. Each waypoint leg starts and ends at rest.
+    double seconds = 0.0;
+    auto position = getPosition();
+    double heading = headingRad;
+    for (const Vec2 waypoint : waypoints) {
+        const Vec2 offset = waypoint - position;
+        const double distance = offset.length();
+        if (distance == 0.0) {
+            continue;
+        }
+        if (maxSpeed == 0.0 || !std::isfinite(distance)) {
+            return std::nullopt;
+        }
+        const double nextHeading = std::atan2(offset.y / distance, offset.x / distance);
+        const double turn = std::abs(headingDifference(heading, nextHeading));
+        if (turn > headingTolerance) {
+            seconds += turn / maxTurnRateRadPerSec;
+        }
+        seconds += advanceToWaypoint(distance, 0.0, maxSpeed, maxAcceleration,
+                                     std::numeric_limits<double>::infinity()).elapsed;
+        position = waypoint;
+        heading = nextHeading;
+    }
+    const double requiredWh = seconds * energyRateWhPerSecond();
+    if (!std::isfinite(seconds) || !std::isfinite(requiredWh)) {
+        return std::nullopt;
+    }
+    return ReturnEnergyEstimate{requiredWh, battery.getCapacityWh() * returnReserveRatio};
+}
+
+bool UAV::hasEnergyForReturn(const ReturnEnergyEstimate& estimate) const noexcept {
+    const double availableWh = battery.remainingEnergyWh();
+    const double tolerance = std::numeric_limits<double>::epsilon() *
+        std::max(availableWh, estimate.requiredWh) * 8.0;
+    return estimate.requiredWh - availableWh <= tolerance;
+}
+
+bool UAV::hasReturnOrder() const noexcept {
+    return flightState.hasReturnOrder();
+}
+
+bool UAV::acceptsRoute() const noexcept {
+    return !flightState.isStopped();
+}
+
+FlightMode UAV::previewReturnHome(Vec2 base) const noexcept {
+    return flightState.previewReturnHome(getPosition().distanceTo(base) == 0.0);
 }
 
 Vec2 UAV::limitVelocity(Vec2 desiredVelocity) const {
@@ -343,7 +441,7 @@ Vec2 UAV::limitVelocity(Vec2 desiredVelocity) const {
 
 void UAV::setVelocity(Vec2 newVelocity) {
     const Vec2 limited = limitVelocity(newVelocity);
-    if (battery.isEmpty()) {
+    if (flightState.isStopped()) {
         return;
     }
     velocity = limited;
@@ -357,12 +455,18 @@ void UAV::setTarget(Vec2 newTarget) {
         throw std::invalid_argument("UAV target must have finite coordinates.");
     }
     if (target.x != newTarget.x || target.y != newTarget.y) {
-        clearPlannedPath();
-        target = newTarget;
-        if (flightMode == FlightMode::Completed) {
-            flightMode = FlightMode::Idle;
+        if (flightState.hasReturnOrder()) {
+            throw std::logic_error("The UAV is reserved for a low-battery return until reset.");
         }
+        changeMissionTarget(newTarget);
+        onMissionTargetChanged(newTarget);
     }
+}
+
+void UAV::changeMissionTarget(Vec2 newTarget) noexcept {
+    clearPlannedPath();
+    target = newTarget;
+    flightState.changeTarget();
 }
 
 void UAV::setPlannedPath(std::vector<Vec2> remainingWaypoints, FlightMode routeMode) {
@@ -373,53 +477,103 @@ void UAV::setPlannedPath(std::vector<Vec2> remainingWaypoints, FlightMode routeM
         }
         previous = waypoint;
     }
+    if (!acceptsRoute()) {
+        return;
+    }
     plannedPath = std::move(remainingWaypoints);
     nextWaypoint = 0;
     velocity = {};
-    if (battery.isEmpty()) {
-        flightMode = FlightMode::Emergency;
-    } else {
-        flightMode = plannedPath.empty() ? FlightMode::Completed : routeMode;
+    flightState.assignRoute(routeMode, !plannedPath.empty());
+    if (plannedPath.empty() && !hasReturnOrder()) {
+        onMissionArrival();
     }
 }
 
 void UAV::clearPlannedPath() noexcept {
     if (!plannedPath.empty()) {
-        plannedPath.clear();
-        nextWaypoint = 0;
-        velocity = {};
+        discardPath();
     }
-    if (flightMode == FlightMode::FollowingRoute) {
-        flightMode = FlightMode::Idle;
+    flightState.clearRoute();
+}
+
+void UAV::discardPath() noexcept {
+    plannedPath.clear();
+    nextWaypoint = 0;
+    velocity = {};
+}
+
+void UAV::completePath(double dt, double arrivalTime) {
+    discardPath();
+    flightState.completeRoute();
+    if (hasReturnOrder()) {
+        consumeEnergyForStep(arrivalTime);
+        return;
     }
+
+    const double arrivingRate = energyRateWhPerSecond();
+    onMissionArrival();
+    const double parkedRate = energyRateWhPerSecond();
+    const double energyWh = arrivingRate == parkedRate ? arrivingRate * dt :
+        arrivingRate * arrivalTime + parkedRate * (dt - arrivalTime);
+    consumeEnergyWh(std::min(energyWh, battery.remainingEnergyWh()));
 }
 
 void UAV::setFlightMode(FlightMode newMode) noexcept {
-    flightMode = newMode;
+    flightState.requestMode(newMode);
+    if (flightState.isStopped()) {
+        velocity = {};
+    }
 }
 
 void UAV::setCommStatus(CommStatus newStatus) noexcept {
     commStatus = newStatus;
 }
 
+void UAV::orderReturnHome(Vec2 base) {
+    if (!isFinitePoint(base)) {
+        throw std::invalid_argument("UAV return base must have finite coordinates.");
+    }
+    if (!flightState.hasReturnOrder() && !flightState.isStopped()) {
+        discardPath();
+        target = base;
+        flightState.orderReturnHome(getPosition().distanceTo(base) == 0.0);
+    }
+}
+
+void UAV::enterEmergency(std::string reason) noexcept {
+    flightState.enterEmergency(std::move(reason));
+    if (flightState.mode() == FlightMode::Emergency) {
+        discardPath();
+    }
+}
+
+double UAV::currentPowerWatts() const noexcept {
+    return basePowerWatts;
+}
+
+double UAV::energyRateWhPerSecond() const noexcept {
+    return currentPowerWatts() / secondsPerHour;
+}
+
 double UAV::poweredTime(double dt) const noexcept {
     if (battery.isEmpty()) {
         return 0.0;
     }
-    if (powerWhPerSecond == 0.0) {
+    const double rate = energyRateWhPerSecond();
+    if (rate == 0.0) {
         return dt;
     }
-    return std::min(dt, battery.remainingEnergyWh() / powerWhPerSecond);
+    return std::min(dt, battery.remainingEnergyWh() / rate);
 }
 
 void UAV::consumeEnergyForStep(double dt) {
-    consumeEnergyWh(std::min(powerWhPerSecond * dt, battery.remainingEnergyWh()));
+    consumeEnergyWh(std::min(energyRateWhPerSecond() * dt, battery.remainingEnergyWh()));
 }
 
 void UAV::consumeEnergyWh(double amount) {
     battery.consumeWh(amount);
     if (battery.isEmpty()) {
         velocity = {};
-        flightMode = FlightMode::Emergency;
+        flightState.depleteBattery();
     }
 }

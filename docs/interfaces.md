@@ -90,6 +90,37 @@ not replacements for missing required JSON fields.
 Base communication range defaults to 250 units.
 An optional JSON base.comm_range can override it.
 
+### Cargo delivery
+
+Cargo scenarios can set `UAVSpec.payloadWeightKg` to a finite, non-negative
+weight in kilograms. The default is zero. The mission target is the delivery
+point. A new mission target updates the point while delivery is pending.
+
+A Cargo snapshot includes `cargo.payloadWeightKg`, `cargo.deliveryPoint`
+and `cargo.delivered`. Completing the mission at the delivery point releases
+the payload once. A return to base carries any remaining payload. Reset
+restores the scenario's package and delivery point.
+
+Cargo uses a simulation power model of 240 W empty plus 20 W per carried
+kilogram. Movement, battery consumption, and return energy estimates use
+the same power draw. If delivery occurs during a step, the rest of that
+step uses empty power.
+
+### Recon patrol
+
+Recon scenarios can provide ordered map points in `UAVSpec.patrolWaypoints`.
+Core requests a route to the first point, advances on arrival, and cycles
+back after the last point. Coincident points are skipped between legs. A
+single-location patrol holds after arrival. A manual target replaces the
+patrol, a return order takes priority, and reset restores the starting list.
+With an empty list, Recon uses its ordinary scenario target.
+
+`UAVSpec.sensorDuty` is a finite fraction from 0 to 1 and defaults to 0.
+The simulation model uses 100 W plus `40 W * sensorDuty` while powered,
+including on the return leg. Actual battery use and return estimates use
+this power draw. The Recon snapshot exposes the configured duty and the
+zero-based patrol target index while a patrol is active.
+
 ## 7. Geometry Contract
 
 Map coordinates must remain inside map boundaries.
@@ -239,6 +270,11 @@ For successful results:
 - Start and goal are included.
 - reason is empty.
 
+`NavigationService::planPath` removes intermediate points that continue in
+the same direction along a straight segment. It keeps the exact start,
+goal, and turns so the engine can follow the same route without braking at
+every grid cell.
+
 For unsuccessful results:
 
 - success is false.
@@ -259,7 +295,8 @@ bool SimulationEngine::applyPathResult(
 ```
 
 Use the map revision and UAV snapshot taken when requesting the route.
-The engine returns false if the revision, position, or target has changed.
+The engine returns false if the revision, position, or target has changed,
+or if the UAV is in Emergency or has completed its return home.
 A current failed result clears the active path. A current successful
 result supplies the remaining waypoints for the engine to follow.
 Changing a target clears that UAV's route. Changing the map clears all routes.
@@ -271,22 +308,39 @@ It only reads the supplied snapshots and does not call back into the engine.
 
 The first running step requests the initial routes. A changed target requests
 one route, a map revision requests all routes, and reset schedules the initial
-routes again. Each batch uses the same snapshot before movement. A result
-with no route is only retried after a new request. The scenario-only
-constructor still accepts externally planned routes via `applyPathResult`.
+routes again. Each batch uses the same world snapshot before movement.
+For a return assessment, the separate UAV request uses the base as its
+target and `ReturningHome` as its projected mode. Core validates the batch
+before applying any route or return decision. The scenario-only constructor
+accepts externally planned routes via `applyPathResult`.
 
 ### Low-battery return
 
-At the start and end of each running step, Core checks the Battery reserve
-threshold (20 percent). A UAV with remaining charge at or below the threshold
-cancels its mission route and sets its target to the scenario base. Its mode
-is ReturningHome while it waits for a route and while it follows that route.
+Core estimates the time to fly the validated return route, including turns,
+acceleration and braking at each waypoint. Required Wh is simulated power
+in watts multiplied by route time in seconds and divided by 3600. The
+reserve is 20 percent of battery capacity.
 
-If no valid route to the base is available, the UAV stays in place. A depleted
-battery sets Emergency before arrival. At the base the return completes and
-the UAV stops consuming power. Reset restores the scenario and clears the
-return order. Mission targets cannot override a return order, including after
-arrival at the base.
+When remaining energy reaches required Wh plus reserve Wh, Core cancels
+the mission route and requests a return. Without a usable estimate, the
+reserve alone triggers the return. During a mission, Core reuses a nearby
+return route while the UAV can safely join it and the map revision is
+current. The returned estimate is recalculated from the current position
+and heading while that route is reusable.
+
+`UAVSnapshot.returnEnergy` contains the estimated `requiredWh` and
+`reserveWh` when a route can be assessed. During a return it shows the
+estimate from the latest accepted plan. The reserve sets the diversion
+threshold. Available energy only needs to cover the route itself to fly
+an ordered return.
+
+A UAV awaiting an external result stays in `ReturningHome`. A confirmed
+unavailable route or insufficient energy for an ordered return sets
+`Emergency`, clears the route, and stops the UAV. The snapshot's
+`emergencyReason` includes the planner's failure message when it supplies
+one. Battery depletion before arrival also sets `Emergency`. Arrival at
+base completes the return and ends power consumption. Reset restores the
+scenario and clears the return order and diagnostic state.
 
 ## 12. Steering Contract
 
@@ -313,6 +367,13 @@ one step to the specified UAV. UAVs without a command follow their planned
 paths. A command can temporarily set Evading without changing the target or
 communication status. Return-to-home, emergency, and completed flights keep
 their existing behavior.
+
+`UAVState` owns flight mode transitions and the return-home order.
+`PatrolBehavior` chooses route following or normal steering.
+`EvadeBehavior` consumes an active avoidance command for one step.
+`ReturnToBaseBehavior` follows the validated route to base when one is
+available. The UAV applies the selected motion once using the same physical
+limits and world checks.
 
 Core applies maximum speed, turn rate and acceleration to path following and
 steering. Heading changes follow the shortest wrapped angle. The acceleration
@@ -366,6 +427,12 @@ target saved before the first assignment. A manual target replaces an active
 assignment. Low-battery return takes priority and clears the assignment.
 The engine rejects invalid batches before changing any Relay. Applying an
 assignment leaves the UAVs' communication states unchanged.
+
+The Relay power model uses 150 W plus 50 W during an active assignment.
+An active assignment affects battery use and the preliminary return energy
+estimate used to check the reserve. Ordering a return clears the assignment,
+so Core budgets and flies the accepted return route at 150 W. Relay power
+depends on the assignment independently of communication status.
 
 Only the engine applies communication status updates
 and relay assignments to UAV objects.

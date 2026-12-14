@@ -26,7 +26,7 @@ public:
     void step(double dt, const std::vector<SteeringCommand>& steeringCommands);
 
     void setTarget(int uavId, Vec2 target);
-    // A result applies only to the map revision, position, and target used to plan it.
+    // Apply a current result only while the UAV can accept a route.
     bool applyPathResult(int plannedMapRevision, const UAVSnapshot& plannedUav, const PathResult& result);
     void applyCommStatusUpdates(const std::vector<CommStatusUpdate>& updates);
     void applyRelayAssignments(const std::vector<RelayAssignment>& assignments);
@@ -42,20 +42,33 @@ private:
         Vec2 missionTarget;
     };
 
+    struct PreparedPath {
+        std::vector<Vec2> waypoints;
+        std::string failureReason;
+    };
+
+    struct ReturnPlan {
+        Vec2 origin;
+        PreparedPath path;
+    };
+
     struct RuntimeUav {
         std::unique_ptr<UAV> uav;
         bool needsPath = true;
-        bool batteryReturnOrdered = false;
         std::optional<ActiveRelayAssignment> relayAssignment = std::nullopt;
+        std::optional<ReturnPlan> returnPlan = std::nullopt;
+        std::optional<ReturnEnergyEstimate> returnEnergy = std::nullopt;
     };
 
     RuntimeUav& findUav(int uavId);
     static void updateTarget(RuntimeUav& aircraft, Vec2 target);
-    static bool shouldReturnHome(const RuntimeUav& aircraft);
-    bool hasReturnedHome(const RuntimeUav& aircraft) const;
+    static void setRelayAssignment(RuntimeUav& aircraft, std::optional<ActiveRelayAssignment> assignment) noexcept;
     void beginReturnHome(RuntimeUav& aircraft);
+    void checkReturnAfterMovement(RuntimeUav& aircraft);
     void planPendingPaths();
-    static void installPath(RuntimeUav& aircraft, std::optional<std::vector<Vec2>> path);
+    PreparedPath preparePath(const UAVSnapshot& request, const PathResult& result, bool returningHome) const;
+    static void installPath(RuntimeUav& aircraft, PreparedPath path);
+    bool canReuseReturnPlan(const ReturnPlan& plan, const UAV& uav) const;
     void invalidatePlannedPaths() noexcept;
     bool allowsMovement(Vec2 from, Vec2 to) const;
     void validateNewZoneId(const std::string& id) const;

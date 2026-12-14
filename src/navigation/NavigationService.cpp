@@ -11,6 +11,14 @@ namespace {
 constexpr double formationGain = 0.4;
 constexpr double boidsWeight = 0.1;
 
+bool continuesStraight(Vec2 incoming, Vec2 outgoing) {
+    const double incomingScale = std::max(std::abs(incoming.x), std::abs(incoming.y));
+    const double outgoingScale = std::max(std::abs(outgoing.x), std::abs(outgoing.y));
+    return incomingScale > 0.0 && outgoingScale > 0.0 &&
+           incoming.x / incomingScale == outgoing.x / outgoingScale &&
+           incoming.y / incomingScale == outgoing.y / outgoingScale;
+}
+
 Vec2 limitSpeed(Vec2 velocity, double maxSpeed) {
     const double speed = velocity.length();
 
@@ -112,7 +120,26 @@ PathResult NavigationService::planPath(Vec2 start, Vec2 goal) {
         throw std::logic_error("NavigationService is not configured");
     }
 
-    return replanner_->planPath(start, goal);
+    auto result = replanner_->planPath(start, goal);
+    auto& waypoints = result.waypoints;
+    if (waypoints.size() < 3) {
+        return result;
+    }
+
+    // The engine brakes at each supplied waypoint. Merge only straight runs
+    // so it follows the same polyline with stops at turns and the goal.
+    std::size_t kept = 1;
+    Vec2 incoming = waypoints[1] - waypoints[0];
+    for (std::size_t i = 1; i + 1 < waypoints.size(); ++i) {
+        const Vec2 outgoing = waypoints[i + 1] - waypoints[i];
+        if (!continuesStraight(incoming, outgoing)) {
+            waypoints[kept++] = waypoints[i];
+        }
+        incoming = outgoing;
+    }
+    waypoints[kept++] = waypoints.back();
+    waypoints.resize(kept);
+    return result;
 }
 
 void NavigationService::onMapChanged(const MapChange& change) {
