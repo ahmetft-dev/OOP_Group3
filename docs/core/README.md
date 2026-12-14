@@ -22,7 +22,7 @@ same executable as `CoreDemo`.
 | Recon and Cargo | Recon reaches the first patrol point and selects the next. Cargo arrives, releases its payload, and reports delivery. |
 | Pause and reset | Pause holds simulation time. Reset restores the original payload and mission. |
 | Relay | Navigation assigns the relay, and the disconnected UAV becomes `Relayed`. |
-| Return and Emergency | A low-battery UAV displays its route energy and reserve, then stops at base. After reset, closing the return corridor produces an `Emergency` reason. |
+| Return and Emergency | A low-battery UAV displays its route energy and reserve, then stops at base. After reset, adding an obstacle across the return corridor produces an `Emergency` reason. |
 
 For the Core presentation, explain class ownership first, then run the
 checkpoints and use the flight-state diagram to explain the final two

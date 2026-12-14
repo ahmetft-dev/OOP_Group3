@@ -23,6 +23,7 @@ public:
 
     void setTarget(int uavId, Vec2 target);
     void addThreat(const ThreatZone& threat);
+    void addObstacle(const ZoneSpec& obstacle);
     void addNoFlyZone(const ZoneSpec& zone);
     void changeFormation(FormationType formation);
 
