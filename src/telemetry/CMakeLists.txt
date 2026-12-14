@@ -43,6 +43,27 @@ if(Qt6_FOUND)
             -Wpedantic
         )
     endif()
+
+    if(TARGET aerogrid_navigation_runtime AND TARGET aerogrid_io)
+        add_executable(aerogrid_data_telemetry_demo
+            "${PROJECT_SOURCE_DIR}/examples/data_telemetry_demo.cpp"
+        )
+
+        target_link_libraries(aerogrid_data_telemetry_demo
+            PRIVATE
+                aerogrid_navigation_runtime
+                aerogrid_io
+                aerogrid_telemetry_qt
+        )
+
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(aerogrid_data_telemetry_demo PRIVATE
+                -Wall
+                -Wextra
+                -Wpedantic
+            )
+        endif()
+    endif()
 else()
     message(STATUS "Qt6 (Widgets, Charts) not found; skipping aerogrid_telemetry_qt target.")
 endif()
