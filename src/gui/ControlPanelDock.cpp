@@ -30,7 +30,7 @@ ControlPanelDock::ControlPanelDock(QWidget* parent) : QWidget(parent) {
     auto* paramBox = new QGroupBox("Görev Parametreleri", this);
     auto* paramLayout = new QVBoxLayout(paramBox);
     formationCombo_ = new QComboBox(this);
-    formationCombo_->addItems({"V-Formation", "Line", "Diamond", "Scatter"});
+    formationCombo_->addItems({"None", "V-Formation", "Circle"});
     radiusSpin_ = new QDoubleSpinBox(this);
     radiusSpin_->setRange(20.0, 250.0);
     radiusSpin_->setValue(75.0);

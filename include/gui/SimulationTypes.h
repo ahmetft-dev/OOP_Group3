@@ -24,6 +24,7 @@ struct GuiUAVSnapshot {
     QVector<QPointF> plannedPath;
 };
 
+
 struct ZoneSnapshot {
     int id = 0;
     ZoneType type = ZoneType::Radar;
@@ -43,6 +44,8 @@ struct GuiWorldSnapshot {
     QVector<GuiUAVSnapshot> uavs;
     QVector<ZoneSnapshot> zones;
     QVector<ObstacleSnapshot> obstacles;
+    QPointF basePosition{0.0, 0.0};
+    double baseCommRange = 0.0;
 };
 
 // Üye 1'in sağlayacağı motor için arayüz sözleşmesi
@@ -61,6 +64,15 @@ public:
     virtual void addNoFlyZone(const ZoneSnapshot& zone) = 0;
     virtual void setFormation(const QString& formation) = 0;
     virtual bool loadScenario(const QString& filePath, QString& errorOut) = 0;
+
+        
+    virtual std::size_t replayFrameCount() const { return 0; }
+    virtual bool enterReplayMode() { return false; }
+    virtual void exitReplayMode() {}
+    virtual bool isInReplayMode() const { return false; }
+    virtual bool seekReplay(std::size_t frameIndex) { (void)frameIndex; return false; }
+    virtual std::optional<GuiWorldSnapshot> currentReplaySnapshot() const { return std::nullopt; }
+
 };
 
 // Bağımsız GUI testi için 6 İHA'lı Mock Motor

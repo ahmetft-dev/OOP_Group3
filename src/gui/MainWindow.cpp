@@ -1,11 +1,16 @@
-#include "..\..\include\gui\MainWindow.h"
-#include <QToolBar>
+#include "gui/MainWindow.h"
+#include "gui/CoreEngineAdapter.h"
+
 #include <QDockWidget>
-#include <QStatusBar>
 #include <QFileDialog>
-#include <QMessageBox>
-#include <QVBoxLayout>
+#include <QHeaderView>
 #include <QLabel>
+#include <QMessageBox>
+#include <QSignalBlocker>
+#include <QStatusBar>
+#include <QTabWidget>
+#include <QToolBar>
+#include <QVBoxLayout>
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     setWindowTitle("AeroGrid - Tactical Command GUI");
@@ -14,7 +19,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     setupUi();
 
     connect(&simTimer_, &QTimer::timeout, this, &MainWindow::onSimulationTick);
-    simTimer_.start(50); // dt = 0.05s (20 adım/saniye)
+    simTimer_.start(50);
 }
 
 void MainWindow::applyDarkTheme() {
@@ -26,6 +31,9 @@ void MainWindow::applyDarkTheme() {
         QGroupBox { border: 1px solid #334155; border-radius: 4px; margin-top: 8px; padding-top: 8px; font-weight: bold; }
         QTableView { background-color: #0f172a; gridline-color: #334155; }
         QHeaderView::section { background-color: #1e293b; color: #e2e8f0; border: 1px solid #334155; padding: 4px; }
+        QTabWidget::pane { border: 1px solid #334155; }
+        QTabBar::tab { background-color: #1e293b; color: #e2e8f0; padding: 6px 12px; border: 1px solid #334155; }
+        QTabBar::tab:selected { background-color: #334155; }
     )");
 }
 
@@ -39,13 +47,27 @@ void MainWindow::setupUi() {
 
     connect(actLoad, &QAction::triggered, this, &MainWindow::onLoadJson);
     connect(actStart, &QAction::triggered, this, [this]() {
-        if (engine_) { engine_->start(); radarWidget_->setActive(true); statusBar()->showMessage("Simülasyon çalışıyor."); }
+        if (!engine_) return;
+        engine_->exitReplayMode();
+        engine_->start();
+        radarWidget_->setActive(true);
+        statusBar()->showMessage("Simülasyon çalışıyor.");
     });
     connect(actPause, &QAction::triggered, this, [this]() {
-        if (engine_) { engine_->pause(); radarWidget_->setActive(false); statusBar()->showMessage("Simülasyon duraklatıldı."); }
+        if (!engine_) return;
+        engine_->pause();
+        radarWidget_->setActive(false);
+        statusBar()->showMessage("Simülasyon duraklatıldı.");
     });
     connect(actReset, &QAction::triggered, this, [this]() {
-        if (engine_) { engine_->reset(); refreshSnapshot(); statusBar()->showMessage("Simülasyon sıfırlandı."); }
+        if (!engine_) return;
+        engine_->reset();
+#ifdef AEROGRID_HAS_TELEMETRY_QT
+        if (chartDashboard_) chartDashboard_->clear();
+#endif
+        radarWidget_->setActive(false);
+        refreshSnapshot();
+        statusBar()->showMessage("Simülasyon sıfırlandı.");
     });
 
     // Merkez: Taktik Harita
@@ -53,52 +75,90 @@ void MainWindow::setupUi() {
     mapView_ = new TacticalMapView(mapScene_, this);
     setCentralWidget(mapView_);
 
-    // Sağ Dock: Radar HUD + Kontrol Paneli
+    // Sağ alt köşeyi sağ dock'a ver (Grafikler aşağı kadar tam boy uzasın)
+    setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
+
+    // Sağ Dock: Radar HUD + Sekmeli Kontrol / Grafikler
     auto* rightDock = new QDockWidget("Radar HUD & Kontrol", this);
     auto* rightContainer = new QWidget(rightDock);
+    rightContainer->setMinimumWidth(340);
     auto* rightLayout = new QVBoxLayout(rightContainer);
+    rightLayout->setContentsMargins(6, 6, 6, 6);
+    rightLayout->setSpacing(6);
+
     radarWidget_ = new RadarSweepWidget(rightContainer);
     controlPanel_ = new ControlPanelDock(rightContainer);
     rightLayout->addWidget(radarWidget_);
-    rightLayout->addWidget(controlPanel_);
+
+#ifdef AEROGRID_HAS_TELEMETRY_QT
+    chartDashboard_ = new ChartDashboard(rightContainer);
+    auto* rightTabs = new QTabWidget(rightContainer);
+    rightTabs->addTab(controlPanel_, "Kontrol");
+    rightTabs->addTab(chartDashboard_, "Grafikler");
+    rightLayout->addWidget(rightTabs, 1);
+
+    connect(chartDashboard_, &ChartDashboard::uavSelectionChanged, this, [this](int uavId) {
+        selectedUavId_ = uavId;
+        refreshSnapshot();
+    });
+#else
+    rightLayout->addWidget(controlPanel_, 1);
+#endif
+
     rightDock->setWidget(rightContainer);
     addDockWidget(Qt::RightDockWidgetArea, rightDock);
 
-    // Alt Dock: Telemetri Tablosu (Üye 4 entegrasyon alanı)
-    auto* bottomDock = new QDockWidget("UAV Telemetri & Replay (Üye 4)", this);
+    // Alt Dock: Telemetri Tablosu + Replay
+    auto* bottomDock = new QDockWidget("UAV Telemetri & Replay", this);
     auto* bottomContainer = new QWidget(bottomDock);
     auto* bottomLayout = new QVBoxLayout(bottomContainer);
+    bottomLayout->setContentsMargins(6, 6, 6, 6);
+    bottomLayout->setSpacing(6);
 
     telemetryTable_ = new QTableView(bottomContainer);
+    telemetryTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    telemetryTable_->setSelectionMode(QAbstractItemView::SingleSelection);
+    telemetryTable_->horizontalHeader()->setStretchLastSection(true);
+    telemetryTable_->setMinimumHeight(210);
+
+#ifdef AEROGRID_HAS_TELEMETRY_QT
+    telemetryModel_ = new TelemetryTableModel(this);
+    telemetryTable_->setModel(telemetryModel_);
+
+    connect(telemetryTable_, &QTableView::clicked, this, [this](const QModelIndex& idx) {
+        if (!telemetryModel_) return;
+        const int uavId = telemetryModel_->uavIdAtRow(idx.row());
+        if (uavId >= 0) {
+            selectedUavId_ = uavId;
+            if (chartDashboard_) chartDashboard_->selectUav(uavId);
+            refreshSnapshot();
+        }
+    });
+#else
     mockTelemetryModel_ = new QStandardItemModel(0, 5, this);
     mockTelemetryModel_->setHorizontalHeaderLabels({"ID", "X", "Y", "Hız", "Batarya %"});
     telemetryTable_->setModel(mockTelemetryModel_);
-    telemetryTable_->setMaximumHeight(160);
+#endif
 
-    replaySlider_ = new QSlider(Qt::Horizontal, this); // bottomWidget yoksa this kalabilir
-replaySlider_->setRange(0, 0);
-replaySlider_->setEnabled(false);
-bottomLayout->addWidget(replaySlider_); // kendi alt dock layout değişkeninin adını kullan
-
-connect(replaySlider_, &QSlider::sliderPressed, this, [this]() {
-    isScrubbingReplay_ = true;
-    if (engine_ && engine_->isRunning()) {
-        engine_->pause();
-        if (radarWidget_) radarWidget_->setActive(false);
-    }
-});
-
-connect(replaySlider_, &QSlider::sliderReleased, this, [this]() {
-    isScrubbingReplay_ = false;
-});
-
-connect(replaySlider_, &QSlider::valueChanged, this, &MainWindow::onReplaySliderChanged);
-
-    bottomLayout->addWidget(telemetryTable_);
+    bottomLayout->addWidget(telemetryTable_, 1);
     bottomLayout->addWidget(new QLabel("Replay Zaman Çizelgesi:", bottomContainer));
+
+    replaySlider_ = new QSlider(Qt::Horizontal, bottomContainer);
+    replaySlider_->setRange(0, 0);
+    replaySlider_->setEnabled(false);
     bottomLayout->addWidget(replaySlider_);
+
     bottomDock->setWidget(bottomContainer);
     addDockWidget(Qt::BottomDockWidgetArea, bottomDock);
+    resizeDocks({bottomDock}, {270}, Qt::Vertical);
+
+    connect(replaySlider_, &QSlider::sliderPressed, this, [this]() {
+        if (!engine_) return;
+        engine_->enterReplayMode();
+        if (radarWidget_) radarWidget_->setActive(false);
+        statusBar()->showMessage("Replay modu aktif.");
+    });
+    connect(replaySlider_, &QSlider::valueChanged, this, &MainWindow::onReplaySliderChanged);
 
     // Sinyal-Slot Bağlantıları
     connect(controlPanel_, &ControlPanelDock::modeChanged, this, [this](InteractionMode m) {
@@ -112,6 +172,9 @@ connect(replaySlider_, &QSlider::valueChanged, this, &MainWindow::onReplaySlider
 
     connect(mapScene_, &TacticalMapScene::uavSelected, this, [this](int id) {
         selectedUavId_ = id;
+#ifdef AEROGRID_HAS_TELEMETRY_QT
+        if (chartDashboard_) chartDashboard_->selectUav(id);
+#endif
         refreshSnapshot();
     });
     connect(mapScene_, &TacticalMapScene::waypointRequested, this, [this](int id, const QPointF& pt) {
@@ -144,8 +207,9 @@ void MainWindow::onSimulationTick() {
     }
 }
 
-
-void MainWindow::updateTelemetryPlaceholder(const GuiWorldSnapshot& s) {
+void MainWindow::updateTelemetryFallback(const GuiWorldSnapshot& s) {
+#ifndef AEROGRID_HAS_TELEMETRY_QT
+    if (!mockTelemetryModel_) return;
     mockTelemetryModel_->setRowCount(s.uavs.size());
     for (int i = 0; i < s.uavs.size(); ++i) {
         const auto& u = s.uavs[i];
@@ -155,23 +219,15 @@ void MainWindow::updateTelemetryPlaceholder(const GuiWorldSnapshot& s) {
         mockTelemetryModel_->setItem(i, 3, new QStandardItem(QString::number(u.speed, 'f', 1)));
         mockTelemetryModel_->setItem(i, 4, new QStandardItem(QString::number(u.battery, 'f', 1)));
     }
+#else
+    (void)s;
+#endif
 }
 
-void MainWindow::onLoadJson() {
-    QString path = QFileDialog::getOpenFileName(this, "Senaryo JSON Seç", "", "JSON Files (*.json)");
-    if (path.isEmpty() || !engine_) return;
-    QString err;
-    if (!engine_->loadScenario(path, err)) {
-        QMessageBox::warning(this, "Senaryo Hatası", err);
-    } else {
-        refreshSnapshot();
-        statusBar()->showMessage("Senaryo yüklendi: " + path, 3000);
-    }
-}
 void MainWindow::renderSnapshot(const GuiWorldSnapshot& s) {
     if (mapScene_) mapScene_->renderWorld(s);
     if (radarWidget_) radarWidget_->updateFromSnapshot(s);
-    updateTelemetryPlaceholder(s);
+    updateTelemetryFallback(s);
 
     if (controlPanel_) {
         const GuiUAVSnapshot* selected = nullptr;
@@ -185,13 +241,21 @@ void MainWindow::renderSnapshot(const GuiWorldSnapshot& s) {
     }
 }
 
-void MainWindow::resetReplayHistory() {
-    replayHistory_.clear();
-    if (replaySlider_) {
-        QSignalBlocker blocker(replaySlider_);
+void MainWindow::syncReplaySlider() {
+    if (!engine_ || !replaySlider_) return;
+    const std::size_t count = engine_->replayFrameCount();
+    QSignalBlocker blocker(replaySlider_);
+    if (count <= 1) {
+        replaySlider_->setEnabled(false);
         replaySlider_->setRange(0, 0);
         replaySlider_->setValue(0);
-        replaySlider_->setEnabled(false);
+    } else {
+        const int lastIdx = static_cast<int>(count - 1);
+        replaySlider_->setEnabled(true);
+        replaySlider_->setRange(0, lastIdx);
+        if (!engine_->isInReplayMode()) {
+            replaySlider_->setValue(lastIdx);
+        }
     }
 }
 
@@ -200,24 +264,47 @@ void MainWindow::refreshSnapshot() {
     const GuiWorldSnapshot s = engine_->getSnapshot();
     renderSnapshot(s);
 
-    // İlk kareyi veya simülasyon çalışırken yeni kareleri kaydet
-    if (!isScrubbingReplay_ && (replayHistory_.isEmpty() || engine_->isRunning())) {
-        if (replayHistory_.size() >= 3000) {
-            replayHistory_.pop_front();
-        }
-        replayHistory_.push_back(s);
-
-        if (replaySlider_) {
-            QSignalBlocker blocker(replaySlider_);
-            const int lastIdx = replayHistory_.size() - 1;
-            replaySlider_->setEnabled(lastIdx > 0);
-            replaySlider_->setRange(0, lastIdx);
-            replaySlider_->setValue(lastIdx);
-        }
+#ifdef AEROGRID_HAS_TELEMETRY_QT
+    if (auto* adapter = dynamic_cast<CoreEngineAdapter*>(engine_)) {
+        const WorldSnapshot coreSnap = adapter->getCoreSnapshot();
+        if (telemetryModel_) telemetryModel_->updateFromSnapshot(coreSnap);
+        if (chartDashboard_) chartDashboard_->updateFromSnapshot(coreSnap);
     }
+#endif
+
+    syncReplaySlider();
 }
 
 void MainWindow::onReplaySliderChanged(int index) {
-    if (index < 0 || index >= replayHistory_.size()) return;
-    renderSnapshot(replayHistory_[index]);
+    if (!engine_ || index < 0) return;
+    if (!engine_->seekReplay(static_cast<std::size_t>(index))) return;
+
+    const auto replaySnap = engine_->currentReplaySnapshot();
+    if (!replaySnap.has_value()) return;
+    renderSnapshot(*replaySnap);
+
+#ifdef AEROGRID_HAS_TELEMETRY_QT
+    if (auto* adapter = dynamic_cast<CoreEngineAdapter*>(engine_)) {
+        const auto frame = adapter->currentReplayFrame();
+        if (frame.has_value()) {
+            if (telemetryModel_) telemetryModel_->updateFromFrame(*frame);
+            if (chartDashboard_) chartDashboard_->updateFromFrame(*frame);
+        }
+    }
+#endif
+}
+
+void MainWindow::onLoadJson() {
+    QString path = QFileDialog::getOpenFileName(this, "Senaryo JSON Seç", "data/scenarios", "JSON Files (*.json)");
+    if (path.isEmpty() || !engine_) return;
+    QString err;
+    if (!engine_->loadScenario(path, err)) {
+        QMessageBox::warning(this, "Senaryo Hatası", err);
+    } else {
+#ifdef AEROGRID_HAS_TELEMETRY_QT
+        if (chartDashboard_) chartDashboard_->clear();
+#endif
+        refreshSnapshot();
+        statusBar()->showMessage("Senaryo yüklendi: " + path, 3000);
+    }
 }

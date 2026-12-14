@@ -4,6 +4,8 @@
 #include <QGraphicsScene>
 #include <QHash>
 #include <QGraphicsRectItem>
+#include <QGraphicsEllipseItem>
+#include <QGraphicsSimpleTextItem>
 #include "SimulationTypes.h"
 #include "UAVGraphicsItem.h"
 #include "ThreatZoneItem.h"
@@ -39,6 +41,12 @@ private:
     QHash<int, PathGraphicsItem*> pathItems_;
     QHash<int, ThreatZoneItem*> zoneItems_;
     QHash<int, QGraphicsRectItem*> obstacleItems_;
+    
+    void updateBaseGraphics(const GuiWorldSnapshot& snapshot);
+
+    QGraphicsEllipseItem* baseRangeItem_ = nullptr;
+    QGraphicsRectItem* baseMarkerItem_ = nullptr;
+    QGraphicsSimpleTextItem* baseLabelItem_ = nullptr;
 };
 
 #endif

@@ -2,15 +2,21 @@
 #define AEROGRID_MAINWINDOW_H
 
 #include <QMainWindow>
-#include <QTimer>
-#include <QTableView>
-#include <QStandardItemModel>
 #include <QSlider>
-#include "SimulationTypes.h"
-#include "TacticalMapScene.h"
-#include "TacticalMapView.h"
-#include "RadarSweepWidget.h"
-#include "ControlPanelDock.h"
+#include <QStandardItemModel>
+#include <QTableView>
+#include <QTimer>
+
+#include "gui/ControlPanelDock.h"
+#include "gui/RadarSweepWidget.h"
+#include "gui/SimulationTypes.h"
+#include "gui/TacticalMapScene.h"
+#include "gui/TacticalMapView.h"
+
+#ifdef AEROGRID_HAS_TELEMETRY_QT
+#include "telemetry/ChartDashboard.h"
+#include "telemetry/TelemetryTableModel.h"
+#endif
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -22,11 +28,14 @@ public:
 private slots:
     void onSimulationTick();
     void onLoadJson();
+    void onReplaySliderChanged(int index);
 
 private:
     void applyDarkTheme();
     void setupUi();
-    void updateTelemetryPlaceholder(const GuiWorldSnapshot& s);
+    void renderSnapshot(const GuiWorldSnapshot& s);
+    void syncReplaySlider();
+    void updateTelemetryFallback(const GuiWorldSnapshot& s);
 
     ISimulationEngine* engine_ = nullptr;
     QTimer simTimer_;
@@ -37,17 +46,14 @@ private:
     RadarSweepWidget* radarWidget_ = nullptr;
     ControlPanelDock* controlPanel_ = nullptr;
     QTableView* telemetryTable_ = nullptr;
-    QStandardItemModel* mockTelemetryModel_ = nullptr;
     QSlider* replaySlider_ = nullptr;
-QVector<GuiWorldSnapshot> replayHistory_;
-bool isScrubbingReplay_ = false;
 
-void renderSnapshot(const GuiWorldSnapshot& s);
-void resetReplayHistory();
-
-// private slots: altına ekle
-void onReplaySliderChanged(int index);
-    
+#ifdef AEROGRID_HAS_TELEMETRY_QT
+    TelemetryTableModel* telemetryModel_ = nullptr;
+    ChartDashboard* chartDashboard_ = nullptr;
+#else
+    QStandardItemModel* mockTelemetryModel_ = nullptr;
+#endif
 };
 
 #endif

@@ -1,18 +1,140 @@
 #include "gui/CoreEngineAdapter.h"
 
-#include <QFile>
-#include <QJsonArray>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QDebug>
+#include <QStringList>
 #include <algorithm>
 #include <exception>
+#include <cmath>
+
+namespace {
+    void applyDefaultAltitudes(WorldSnapshot& world) {
+    for (auto& u : world.uavs) {
+        if (u.altitude > 0.0) continue; // Core gerçek irtifa verirse dokunma
+
+        if (u.flightMode == FlightMode::Emergency) {
+            u.altitude = 0.0;
+            continue;
+        }
+
+        double cruiseAlt = 100.0;
+        switch (u.type) {
+            case UAVType::Recon: cruiseAlt = 120.0; break;
+            case UAVType::Cargo: cruiseAlt = 80.0;  break;
+            case UAVType::Relay: cruiseAlt = 180.0; break;
+        }
+        cruiseAlt += (u.id % 3) * 5.0;
+
+        const double speed = u.velocity.length();
+        const double speedRatio = (u.maxSpeed > 1e-6)
+            ? std::clamp(speed / u.maxSpeed, 0.0, 1.0)
+            : 0.0;
+
+        // Seyir hâlinde tam irtifa, yavaşlayınca/dönüşlerde hafif alçalma
+        double alt = cruiseAlt - (1.0 - speedRatio) * 12.0;
+
+        // Eve dönerken üsse yaklaştıkça kademeli alçalma
+        if (u.flightMode == FlightMode::ReturningHome) {
+            const double distToBase = u.position.distanceTo(world.base.position);
+            const double approachFactor = std::clamp(distToBase / 150.0, 0.15, 1.0);
+            alt *= approachFactor;
+        } else if (u.flightMode == FlightMode::Completed) {
+            alt = std::max(15.0, cruiseAlt * 0.45);
+        }
+
+        // Uçuş sırasında hafif barometrik/rüzgâr salınımı (±2.5 m)
+        const double phase = (100.0 - u.batteryPct) * 6.0
+                           + (u.position.x + u.position.y) * 0.02
+                           + u.id * 1.7;
+        alt += std::sin(phase) * 2.5;
+
+        u.altitude = std::max(0.0, alt);
+    }
+}
+
+GuiUAVSnapshot convertUav(const UAVSnapshot& cu) {
+    GuiUAVSnapshot gu;
+    gu.id = cu.id;
+    switch (cu.type) {
+        case UAVType::Recon: gu.type = GuiUAVType::Recon; break;
+        case UAVType::Cargo: gu.type = GuiUAVType::Cargo; break;
+        case UAVType::Relay: gu.type = GuiUAVType::Relay; break;
+    }
+    gu.position = QPointF(cu.position.x, cu.position.y);
+    gu.headingRad = cu.headingRad;
+    gu.speed = cu.speed;
+    gu.altitude = cu.altitude;
+    gu.battery = cu.batteryPct;
+
+    switch (cu.flightMode) {
+        case FlightMode::Evading:       gu.mode = GuiFlightMode::Evading; break;
+        case FlightMode::ReturningHome: gu.mode = GuiFlightMode::ReturningHome; break;
+        case FlightMode::Emergency:     gu.mode = GuiFlightMode::Emergency; break;
+        default:                        gu.mode = GuiFlightMode::Moving; break;
+    }
+
+    switch (cu.commStatus) {
+        case CommStatus::Connected:    gu.comm = GuiCommStatus::Connected; break;
+        case CommStatus::Relayed:      gu.comm = GuiCommStatus::Relayed; break;
+        case CommStatus::Disconnected: gu.comm = GuiCommStatus::Disconnected; break;
+    }
+
+    if (!cu.plannedPath.empty()) {
+        gu.plannedPath.push_back(gu.position);
+        for (const auto& wp : cu.plannedPath) {
+            gu.plannedPath.push_back(QPointF(wp.x, wp.y));
+        }
+    }
+    return gu;
+}
+
+void appendZones(GuiWorldSnapshot& gw,
+                 const std::vector<ThreatZone>& threats,
+                 const std::vector<ZoneSpec>& noFlyZones) {
+    int zoneId = 1;
+    for (const auto& t : threats) {
+        ZoneSnapshot z;
+        z.id = zoneId++;
+        z.type = ZoneType::Radar;
+        z.center = QPointF(t.center.x, t.center.y);
+        z.radius = t.radius;
+        gw.zones.push_back(z);
+    }
+
+    for (const auto& nfz : noFlyZones) {
+        ZoneSnapshot z;
+        z.id = zoneId++;
+        z.type = ZoneType::NoFly;
+        if (nfz.shape == ZoneShape::Circle) {
+            z.center = QPointF(nfz.position.x, nfz.position.y);
+            z.radius = nfz.radius;
+        } else {
+            z.center = QPointF(nfz.position.x + nfz.width * 0.5,
+                               nfz.position.y + nfz.height * 0.5);
+            z.radius = std::max(nfz.width, nfz.height) * 0.5;
+        }
+        gw.zones.push_back(z);
+    }
+}
+
+void appendObstacles(GuiWorldSnapshot& gw, const std::vector<ZoneSpec>& obstacles) {
+    int obsId = 1;
+    for (const auto& o : obstacles) {
+        ObstacleSnapshot ob;
+        ob.id = obsId++;
+        ob.rect = QRectF(o.position.x, o.position.y, o.width, o.height);
+        gw.obstacles.push_back(ob);
+    }
+}
+
+} // namespace
 
 CoreEngineAdapter::CoreEngineAdapter()
     : CoreEngineAdapter(makeDefaultScenario()) {}
 
 CoreEngineAdapter::CoreEngineAdapter(const Scenario& scenario)
-    : scenario_(scenario) {
+    : scenario_(scenario),
+      recorder_(0.1, 3600),
+      replayController_(recorder_) {
     rebuildEngine();
 }
 
@@ -20,7 +142,7 @@ Scenario CoreEngineAdapter::makeDefaultScenario() {
     Scenario s;
     s.map = {800.0, 600.0, 20.0};
     s.base.position = {40.0, 300.0};
-    s.base.commRange = 280.0;
+    s.base.commRange = 340.0;
 
     ZoneSpec obs;
     obs.id = "obs-1";
@@ -40,24 +162,35 @@ Scenario CoreEngineAdapter::makeDefaultScenario() {
     ZoneSpec nfz;
     nfz.id = "nofly-1";
     nfz.shape = ZoneShape::Circle;
-    nfz.position = {220.0, 420.0};
-    nfz.radius = 70.0;
+    nfz.position = {220.0, 470.0};
+    nfz.radius = 65.0;
     s.noFlyZones.push_back(nfz);
 
-    const UAVType types[6] = {
-        UAVType::Recon, UAVType::Recon,
-        UAVType::Cargo, UAVType::Cargo,
-        UAVType::Relay, UAVType::Relay
+    struct InitUav {
+        UAVType type;
+        Vec2 pos;
+        Vec2 target;
+        double speed;
+        double commRange;
+    };
+
+    const InitUav presets[6] = {
+        {UAVType::Recon, {90.0,  100.0}, {650.0, 100.0}, 45.0, 340.0},
+        {UAVType::Recon, {110.0, 170.0}, {650.0, 170.0}, 48.0, 340.0},
+        {UAVType::Cargo, {110.0, 250.0}, {650.0, 340.0}, 42.0, 340.0},
+        {UAVType::Cargo, {90.0,  320.0}, {650.0, 430.0}, 44.0, 340.0},
+        {UAVType::Relay, {150.0, 210.0}, {310.0, 180.0}, 50.0, 360.0},
+        {UAVType::Relay, {150.0, 320.0}, {310.0, 360.0}, 50.0, 360.0}
     };
 
     for (int i = 0; i < 6; ++i) {
         UAVSpec u;
         u.id = i + 1;
-        u.type = types[i];
-        u.position = {80.0 + i * 35.0, 90.0 + i * 75.0};
-        u.target = {680.0, 80.0 + i * 80.0};
-        u.maxSpeed = 40.0 + i * 3.0;
-        u.commRange = 220.0;
+        u.type = presets[i].type;
+        u.position = presets[i].pos;
+        u.target = presets[i].target;
+        u.maxSpeed = presets[i].speed;
+        u.commRange = presets[i].commRange;
         u.batteryPct = 100.0;
         s.uavs.push_back(u);
     }
@@ -89,14 +222,31 @@ void CoreEngineAdapter::rebuildEngine() {
         }
     );
 
-    auto snap = engine_->getSnapshot();
-    auto conns = navigation_.analyzeConnections(snap);
+    const auto snap = engine_->getSnapshot();
+    const auto conns = navigation_.analyzeConnections(snap);
     engine_->applyCommStatusUpdates(conns);
+
+    replayController_.exitReplay();
+    recorder_.clear();
+    recorder_.startRecording();
+    recorder_.recordIfDue(getCoreSnapshot());
 }
 
-void CoreEngineAdapter::start() { engine_->start(); }
-void CoreEngineAdapter::pause() { engine_->pause(); }
-bool CoreEngineAdapter::isRunning() const { return engine_->isRunning(); }
+void CoreEngineAdapter::start() {
+    if (replayController_.isInReplayMode()) {
+        replayController_.exitReplay();
+    }
+    recorder_.startRecording();
+    engine_->start();
+}
+
+void CoreEngineAdapter::pause() {
+    engine_->pause();
+}
+
+bool CoreEngineAdapter::isRunning() const {
+    return engine_->isRunning();
+}
 
 void CoreEngineAdapter::reset() {
     rebuildEngine();
@@ -117,89 +267,59 @@ void CoreEngineAdapter::step(double dt) {
 
         const auto steering = navigation_.computeSteering(engine_->getSnapshot());
         engine_->step(dt, steering);
+
+        const auto after = engine_->getSnapshot();
+        engine_->applyCommStatusUpdates(navigation_.analyzeConnections(after));
+        recorder_.recordIfDue(engine_->getSnapshot());
     } catch (const std::exception& ex) {
         qWarning() << "CoreEngineAdapter::step error:" << ex.what();
     }
 }
 
-GuiWorldSnapshot CoreEngineAdapter::getSnapshot() const {
-    const WorldSnapshot cw = engine_->getSnapshot();
-
+GuiWorldSnapshot CoreEngineAdapter::convertToGuiSnapshot(const WorldSnapshot& cw) const {
     GuiWorldSnapshot gw;
     gw.width = cw.map.width;
     gw.height = cw.map.height;
     gw.simTime = cw.simTimeSec;
+    gw.basePosition = QPointF(cw.base.position.x, cw.base.position.y);
+    gw.baseCommRange = cw.base.commRange;
 
     for (const auto& cu : cw.uavs) {
-        GuiUAVSnapshot gu;
-        gu.id = cu.id;
-        switch (cu.type) {
-            case UAVType::Recon: gu.type = GuiUAVType::Recon; break;
-            case UAVType::Cargo: gu.type = GuiUAVType::Cargo; break;
-            case UAVType::Relay: gu.type = GuiUAVType::Relay; break;
-        }
-        gu.position = QPointF(cu.position.x, cu.position.y);
-        gu.headingRad = cu.headingRad;
-        gu.speed = cu.speed;
-        gu.altitude = cu.altitude;
-        gu.battery = cu.batteryPct;
-
-        switch (cu.flightMode) {
-            case FlightMode::Evading:       gu.mode = GuiFlightMode::Evading; break;
-            case FlightMode::ReturningHome: gu.mode = GuiFlightMode::ReturningHome; break;
-            case FlightMode::Emergency:     gu.mode = GuiFlightMode::Emergency; break;
-            default:                        gu.mode = GuiFlightMode::Moving; break;
-        }
-
-        switch (cu.commStatus) {
-            case CommStatus::Connected:    gu.comm = GuiCommStatus::Connected; break;
-            case CommStatus::Relayed:      gu.comm = GuiCommStatus::Relayed; break;
-            case CommStatus::Disconnected: gu.comm = GuiCommStatus::Disconnected; break;
-        }
-
-        if (!cu.plannedPath.empty()) {
-            gu.plannedPath.push_back(gu.position);
-            for (const auto& wp : cu.plannedPath) {
-                gu.plannedPath.push_back(QPointF(wp.x, wp.y));
-            }
-        }
-        gw.uavs.push_back(gu);
+        gw.uavs.push_back(convertUav(cu));
     }
-
-    int zoneId = 1;
-    for (const auto& t : cw.threats) {
-        ZoneSnapshot z;
-        z.id = zoneId++;
-        z.type = ZoneType::Radar;
-        z.center = QPointF(t.center.x, t.center.y);
-        z.radius = t.radius;
-        gw.zones.push_back(z);
-    }
-
-    for (const auto& nfz : cw.noFlyZones) {
-        ZoneSnapshot z;
-        z.id = zoneId++;
-        z.type = ZoneType::NoFly;
-        if (nfz.shape == ZoneShape::Circle) {
-            z.center = QPointF(nfz.position.x, nfz.position.y);
-            z.radius = nfz.radius;
-        } else {
-            z.center = QPointF(nfz.position.x + nfz.width * 0.5,
-                               nfz.position.y + nfz.height * 0.5);
-            z.radius = std::max(nfz.width, nfz.height) * 0.5;
-        }
-        gw.zones.push_back(z);
-    }
-
-    int obsId = 1;
-    for (const auto& o : cw.obstacles) {
-        ObstacleSnapshot ob;
-        ob.id = obsId++;
-        ob.rect = QRectF(o.position.x, o.position.y, o.width, o.height);
-        gw.obstacles.push_back(ob);
-    }
-
+    appendZones(gw, cw.threats, cw.noFlyZones);
+    appendObstacles(gw, cw.obstacles);
     return gw;
+}
+
+GuiWorldSnapshot CoreEngineAdapter::convertFrameToGuiSnapshot(const RecordedFrame& frame) const {
+    GuiWorldSnapshot gw;
+    gw.width = scenario_.map.width;
+    gw.height = scenario_.map.height;
+    gw.simTime = frame.timestampSec;
+    gw.basePosition = QPointF(scenario_.base.position.x, scenario_.base.position.y);
+    gw.baseCommRange = scenario_.base.commRange;
+
+    for (const auto& cu : frame.uavs) {
+        gw.uavs.push_back(convertUav(cu));
+    }
+    appendZones(gw, frame.threats, frame.noFlyZones);
+    appendObstacles(gw, scenario_.obstacles);
+    return gw;
+}
+
+WorldSnapshot CoreEngineAdapter::getCoreSnapshot() const {
+    WorldSnapshot snap = engine_->getSnapshot();
+    applyDefaultAltitudes(snap);
+    return snap;
+}
+
+GuiWorldSnapshot CoreEngineAdapter::getSnapshot() const {
+    return convertToGuiSnapshot(getCoreSnapshot());
+}
+
+std::optional<RecordedFrame> CoreEngineAdapter::currentReplayFrame() const {
+    return replayController_.currentFrame();
 }
 
 void CoreEngineAdapter::setTarget(int uavId, const QPointF& point) {
@@ -249,181 +369,55 @@ void CoreEngineAdapter::setFormation(const QString& formation) {
 
 bool CoreEngineAdapter::loadScenario(const QString& filePath, QString& errorOut) {
     if (filePath.isEmpty()) {
-        errorOut = "Dosya yolu bos.";
+        errorOut = "Dosya yolu boş.";
         return false;
     }
 
-    QFile file(filePath);
-    if (!file.open(QIODevice::ReadOnly)) {
-        errorOut = "Dosya acilamadi: " + file.errorString();
+    if (!scenarioManager_.loadScenario(filePath.toStdString()) ||
+        !scenarioManager_.activeScenario().has_value()) {
+        QStringList errs;
+        for (const auto& e : scenarioManager_.lastErrors()) {
+            errs.append(QString::fromStdString(e));
+        }
+        errorOut = errs.isEmpty() ? "Senaryo yüklenemedi." : errs.join("\n");
         return false;
     }
 
-    QJsonParseError parseErr;
-    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &parseErr);
-    if (parseErr.error != QJsonParseError::NoError || !doc.isObject()) {
-        errorOut = "Gecersiz JSON: " + parseErr.errorString();
-        return false;
-    }
-
-    const QJsonObject root = doc.object();
-    Scenario loaded;
-
-    // 1. Harita boyutlari (hem "map": {...} hem kokteki width/height desteklenir)
-    if (root.contains("map") && root["map"].isObject()) {
-        const QJsonObject m = root["map"].toObject();
-        loaded.map.width = m.value("width").toDouble(800.0);
-        loaded.map.height = m.value("height").toDouble(600.0);
-        loaded.map.cellSize = m.value("cellSize").toDouble(20.0);
-    } else {
-        loaded.map.width = root.value("width").toDouble(800.0);
-        loaded.map.height = root.value("height").toDouble(600.0);
-        loaded.map.cellSize = root.value("cellSize").toDouble(20.0);
-    }
-
-    // 2. Us (Base)
-    if (root.contains("base") && root["base"].isObject()) {
-        const QJsonObject b = root["base"].toObject();
-        if (b.contains("position") && b["position"].isObject()) {
-            loaded.base.position = {
-                b["position"].toObject().value("x").toDouble(40.0),
-                b["position"].toObject().value("y").toDouble(300.0)
-            };
-        } else {
-            loaded.base.position = { b.value("x").toDouble(40.0), b.value("y").toDouble(300.0) };
-        }
-        loaded.base.commRange = b.value("commRange").toDouble(280.0);
-    } else {
-        loaded.base.position = {40.0, 300.0};
-        loaded.base.commRange = 280.0;
-    }
-
-    // 3. Engeller (Obstacles)
-    int obsIdx = 1;
-    for (const auto& val : root.value("obstacles").toArray()) {
-        const QJsonObject o = val.toObject();
-        ZoneSpec obs;
-        obs.id = o.value("id").toString(QString("obs-%1").arg(obsIdx++)).toStdString();
-        obs.shape = ZoneShape::Rectangle;
-        if (o.contains("position") && o["position"].isObject()) {
-            obs.position = { o["position"].toObject().value("x").toDouble(),
-                             o["position"].toObject().value("y").toDouble() };
-        } else {
-            obs.position = { o.value("x").toDouble(), o.value("y").toDouble() };
-        }
-        obs.width = o.value("width").toDouble(o.value("w").toDouble(60.0));
-        obs.height = o.value("height").toDouble(o.value("h").toDouble(40.0));
-        loaded.obstacles.push_back(obs);
-    }
-
-    // 4. Radar / Tehdit Bolgeleri ("radarZones" veya "threats")
-    int radarIdx = 1;
-    const QJsonArray radarArr = root.contains("radarZones")
-        ? root.value("radarZones").toArray()
-        : root.value("threats").toArray();
-    for (const auto& val : radarArr) {
-        const QJsonObject r = val.toObject();
-        ThreatZone t;
-        t.id = r.value("id").toString(QString("radar-%1").arg(radarIdx++)).toStdString();
-        if (r.contains("center") && r["center"].isObject()) {
-            t.center = { r["center"].toObject().value("x").toDouble(),
-                         r["center"].toObject().value("y").toDouble() };
-        } else {
-            t.center = { r.value("x").toDouble(), r.value("y").toDouble() };
-        }
-        t.radius = r.value("radius").toDouble(70.0);
-        t.cost = r.value("cost").toDouble(50.0);
-        loaded.radarZones.push_back(t);
-    }
-
-    // 5. Ucusa Yasak Bolgeler (No-Fly Zones)
-    int nfzIdx = 1;
-    for (const auto& val : root.value("noFlyZones").toArray()) {
-        const QJsonObject n = val.toObject();
-        ZoneSpec z;
-        z.id = n.value("id").toString(QString("nofly-%1").arg(nfzIdx++)).toStdString();
-        const QString shapeStr = n.value("shape").toString("Circle");
-        z.shape = (shapeStr.compare("Rectangle", Qt::CaseInsensitive) == 0)
-            ? ZoneShape::Rectangle : ZoneShape::Circle;
-        if (n.contains("position") && n["position"].isObject()) {
-            z.position = { n["position"].toObject().value("x").toDouble(),
-                           n["position"].toObject().value("y").toDouble() };
-        } else if (n.contains("center") && n["center"].isObject()) {
-            z.position = { n["center"].toObject().value("x").toDouble(),
-                           n["center"].toObject().value("y").toDouble() };
-        } else {
-            z.position = { n.value("x").toDouble(), n.value("y").toDouble() };
-        }
-        z.width = n.value("width").toDouble(0.0);
-        z.height = n.value("height").toDouble(0.0);
-        z.radius = n.value("radius").toDouble(60.0);
-        loaded.noFlyZones.push_back(z);
-    }
-
-    // 6. Tek "zones" dizisi kullanan eski mock_scenario.json destegi
-    for (const auto& val : root.value("zones").toArray()) {
-        const QJsonObject z = val.toObject();
-        const QString typeStr = z.value("type").toString("Radar");
-        const double cx = z.contains("center") ? z["center"].toObject().value("x").toDouble() : z.value("x").toDouble();
-        const double cy = z.contains("center") ? z["center"].toObject().value("y").toDouble() : z.value("y").toDouble();
-        const double rad = z.value("radius").toDouble(60.0);
-
-        if (typeStr.compare("NoFly", Qt::CaseInsensitive) == 0) {
-            ZoneSpec nfz;
-            nfz.id = z.value("id").toString(QString("nofly-%1").arg(nfzIdx++)).toStdString();
-            nfz.shape = ZoneShape::Circle;
-            nfz.position = {cx, cy};
-            nfz.radius = rad;
-            loaded.noFlyZones.push_back(nfz);
-        } else {
-            ThreatZone t;
-            t.id = z.value("id").toString(QString("radar-%1").arg(radarIdx++)).toStdString();
-            t.center = {cx, cy};
-            t.radius = rad;
-            t.cost = z.value("cost").toDouble(50.0);
-            loaded.radarZones.push_back(t);
-        }
-    }
-
-    // 7. IHA'lar (UAVs)
-    int uavIdx = 1;
-    for (const auto& val : root.value("uavs").toArray()) {
-        const QJsonObject u = val.toObject();
-        UAVSpec spec;
-        spec.id = u.value("id").toInt(uavIdx++);
-
-        const QString typeStr = u.value("type").toString("Recon");
-        if (typeStr.compare("Cargo", Qt::CaseInsensitive) == 0) spec.type = UAVType::Cargo;
-        else if (typeStr.compare("Relay", Qt::CaseInsensitive) == 0) spec.type = UAVType::Relay;
-        else spec.type = UAVType::Recon;
-
-        if (u.contains("position") && u["position"].isObject()) {
-            spec.position = { u["position"].toObject().value("x").toDouble(),
-                              u["position"].toObject().value("y").toDouble() };
-        } else {
-            spec.position = { u.value("x").toDouble(80.0), u.value("y").toDouble(80.0) };
-        }
-
-        if (u.contains("target") && u["target"].isObject()) {
-            spec.target = { u["target"].toObject().value("x").toDouble(),
-                            u["target"].toObject().value("y").toDouble() };
-        } else {
-            spec.target = { u.value("targetX").toDouble(spec.position.x),
-                            u.value("targetY").toDouble(spec.position.y) };
-        }
-
-        spec.maxSpeed = u.value("maxSpeed").toDouble(u.value("speed").toDouble(45.0));
-        spec.batteryPct = u.value("batteryPct").toDouble(u.value("battery").toDouble(100.0));
-        spec.commRange = u.value("commRange").toDouble(220.0);
-        loaded.uavs.push_back(spec);
-    }
-
-    if (loaded.uavs.empty()) {
-        errorOut = "JSON icinde hic IHA (uavs) bulunamadi.";
-        return false;
-    }
-
-    scenario_ = std::move(loaded);
+    scenario_ = *scenarioManager_.activeScenario();
     rebuildEngine();
     return true;
+}
+
+std::size_t CoreEngineAdapter::replayFrameCount() const {
+    return recorder_.frameCount();
+}
+
+bool CoreEngineAdapter::enterReplayMode() {
+    engine_->pause();
+    recorder_.stopRecording();
+    return replayController_.enterReplay();
+}
+
+void CoreEngineAdapter::exitReplayMode() {
+    replayController_.exitReplay();
+    recorder_.startRecording();
+}
+
+bool CoreEngineAdapter::isInReplayMode() const {
+    return replayController_.isInReplayMode();
+}
+
+bool CoreEngineAdapter::seekReplay(std::size_t frameIndex) {
+    if (!replayController_.isInReplayMode() && !enterReplayMode()) {
+        return false;
+    }
+    return replayController_.seek(frameIndex);
+}
+
+std::optional<GuiWorldSnapshot> CoreEngineAdapter::currentReplaySnapshot() const {
+    const auto frame = replayController_.currentFrame();
+    if (!frame.has_value()) {
+        return std::nullopt;
+    }
+    return convertFrameToGuiSnapshot(*frame);
 }

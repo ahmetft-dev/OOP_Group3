@@ -18,11 +18,51 @@ void TacticalMapScene::setSelectedUavId(int uavId) {
         it.value()->setSelected(it.key() == uavId);
     }
 }
+void TacticalMapScene::updateBaseGraphics(const GuiWorldSnapshot& snapshot) {
+    const bool hasBase = snapshot.baseCommRange > 0.0;
+
+    if (!baseRangeItem_) {
+        baseRangeItem_ = addEllipse(QRectF(),
+            QPen(QColor(56, 189, 248, 140), 1.5, Qt::DashLine),
+            QBrush(QColor(56, 189, 248, 18)));
+        baseRangeItem_->setZValue(5.0);
+        baseRangeItem_->setAcceptedMouseButtons(Qt::NoButton);
+    }
+
+    if (!baseMarkerItem_) {
+        baseMarkerItem_ = addRect(QRectF(),
+            QPen(QColor(186, 230, 253), 2.0),
+            QBrush(QColor(14, 165, 233)));
+        baseMarkerItem_->setZValue(35.0);
+        baseMarkerItem_->setAcceptedMouseButtons(Qt::NoButton);
+    }
+
+    if (!baseLabelItem_) {
+        baseLabelItem_ = addSimpleText("BASE");
+        baseLabelItem_->setBrush(QBrush(QColor(125, 211, 252)));
+        baseLabelItem_->setFont(QFont("Segoe UI", 9, QFont::Bold));
+        baseLabelItem_->setZValue(35.0);
+        baseLabelItem_->setAcceptedMouseButtons(Qt::NoButton);
+    }
+
+    baseRangeItem_->setVisible(hasBase);
+    baseMarkerItem_->setVisible(hasBase);
+    baseLabelItem_->setVisible(hasBase);
+    if (!hasBase) return;
+
+    const QPointF c = snapshot.basePosition;
+    const double r = snapshot.baseCommRange;
+    baseRangeItem_->setRect(c.x() - r, c.y() - r, 2.0 * r, 2.0 * r);
+    baseMarkerItem_->setRect(c.x() - 7.0, c.y() - 7.0, 14.0, 14.0);
+    baseLabelItem_->setPos(c.x() + 10.0, c.y() - 10.0);
+}
 
 void TacticalMapScene::renderWorld(const GuiWorldSnapshot& s) {
+    
     if (sceneRect().width() != s.width || sceneRect().height() != s.height) {
         setSceneRect(0, 0, s.width, s.height);
     }
+    updateBaseGraphics(s);
 
     // 1. Obstacles (Z=10)
     QSet<int> activeObs;
