@@ -213,10 +213,12 @@ void SimulationEngine::reset() {
         initialUavs.push_back({createUav(spec)});
     }
     auto initialThreats = initialScenario.radarZones;
+    auto initialObstacles = initialScenario.obstacles;
     auto initialNoFlyZones = initialScenario.noFlyZones;
 
     uavs.swap(initialUavs);
     threats.swap(initialThreats);
+    obstacles.swap(initialObstacles);
     noFlyZones.swap(initialNoFlyZones);
     formation = initialScenario.formation;
     simTimeSec = 0.0;
@@ -284,7 +286,7 @@ bool SimulationEngine::allowsMovement(Vec2 from, Vec2 to) const {
         return true;
     }
     const auto intersects = [from, to](const ZoneSpec& zone) { return intersectsZone(from, to, zone); };
-    return std::none_of(initialScenario.obstacles.begin(), initialScenario.obstacles.end(), intersects) &&
+    return std::none_of(obstacles.begin(), obstacles.end(), intersects) &&
            std::none_of(noFlyZones.begin(), noFlyZones.end(), intersects);
 }
 
@@ -608,6 +610,15 @@ void SimulationEngine::addThreat(const ThreatZone& threat) {
     invalidatePlannedPaths();
 }
 
+void SimulationEngine::addObstacle(const ZoneSpec& obstacle) {
+    validateZone(obstacle, initialScenario.map);
+    validateNewZoneId(obstacle.id);
+    const int revision = nextMapRevision(mapRevision);
+    obstacles.push_back(obstacle);
+    mapRevision = revision;
+    invalidatePlannedPaths();
+}
+
 void SimulationEngine::addNoFlyZone(const ZoneSpec& zone) {
     validateZone(zone, initialScenario.map);
     validateNewZoneId(zone.id);
@@ -640,7 +651,7 @@ WorldSnapshot SimulationEngine::getSnapshot() const {
     snapshot.map = initialScenario.map;
     snapshot.base = initialScenario.base;
     snapshot.threats = threats;
-    snapshot.obstacles = initialScenario.obstacles;
+    snapshot.obstacles = obstacles;
     snapshot.noFlyZones = noFlyZones;
     snapshot.formation = formation;
     snapshot.running = running;
@@ -659,7 +670,7 @@ WorldSnapshot SimulationEngine::getSnapshot() const {
 void SimulationEngine::validateNewZoneId(const std::string& id) const {
     const auto matches = [&id](const auto& zone) { return zone.id == id; };
     if (id.empty() ||
-        std::any_of(initialScenario.obstacles.begin(), initialScenario.obstacles.end(), matches) ||
+        std::any_of(obstacles.begin(), obstacles.end(), matches) ||
         std::any_of(threats.begin(), threats.end(), matches) ||
         std::any_of(noFlyZones.begin(), noFlyZones.end(), matches)) {
         throw std::invalid_argument("Zone IDs must be non-empty and unique.");
