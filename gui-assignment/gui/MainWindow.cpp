@@ -5,17 +5,18 @@
 #include "LotCanvas.h"
 #include "Theme.h"
 
+#include <QFontMetrics>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QListWidget>
-#include <QFontMetrics>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QStatusBar>
+#include <QTime>
 #include <QVBoxLayout>
 #include <QVariant>
 #include <QWidget>
@@ -47,7 +48,7 @@ QWidget* makeMetricWidget(const QString& label, QLabel*& number, QWidget* parent
 }
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
-    setWindowTitle("PARK / 01    —    Parking operations");
+    setWindowTitle(QStringLiteral("PARK / 01    \u2014    Parking operations"));
     resize(1460, 890);
     setMinimumSize(1100, 710);
     buildUi();
@@ -67,6 +68,22 @@ QString MainWindow::vehicleTypeLabel(const Vehicle* vehicle) {
     if (!vehicle) return "UNKNOWN";
     if (dynamic_cast<const ElectricCar*>(vehicle)) return "ELECTRIC";
     return QString::fromStdString(vehicle->getType()).toUpper();
+}
+
+QString MainWindow::selectedVehiclePlate() const {
+    return vehicleList_ && vehicleList_->currentItem()
+        ? vehicleList_->currentItem()->data(Qt::UserRole).toString()
+        : QString();
+}
+
+const Vehicle* MainWindow::findRegisteredVehicle(const QString& plate) const {
+    if (plate.isEmpty()) return nullptr;
+    for (const auto& vehicle : controller_.vehicles()) {
+        if (QString::fromStdString(vehicle->getPlate()) == plate) {
+            return vehicle.get();
+        }
+    }
+    return nullptr;
 }
 
 void MainWindow::buildUi() {
@@ -181,7 +198,7 @@ void MainWindow::buildUi() {
     side->addWidget(selectedType_);
     selectedState_ = text("AVAILABLE", "bayState", inspector);
     side->addWidget(selectedState_);
-    selectedPlate_ = text("—", "bayPlate", inspector);
+    selectedPlate_ = text(QStringLiteral("\u2014"), "bayPlate", inspector);
     selectedPlate_->setFixedHeight(34);
     side->addWidget(selectedPlate_);
 
@@ -209,10 +226,14 @@ void MainWindow::buildUi() {
     vehicleList_->setMaximumHeight(240);
     vehicleList_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     vehicleList_->setAccessibleName("Registered vehicles");
-    connect(vehicleList_, &QListWidget::itemSelectionChanged, this, [this]() { refreshSelection(); });
+    connect(vehicleList_, &QListWidget::itemSelectionChanged, this, [this]() { onVehicleSelectionChanged(); });
     side->addWidget(vehicleList_);
     registryEmpty_ = text("No vehicles registered yet.", "emptyRegistry", inspector);
     side->addWidget(registryEmpty_);
+
+    selectedVehicleStatus_ = text("Selected vehicle: None", "smallNote", inspector);
+    selectedVehicleStatus_->setWordWrap(true);
+    side->addWidget(selectedVehicleStatus_);
     side->addSpacing(2);
 
     parkButton_ = new QPushButton("PARK SELECTED VEHICLE", inspector);
@@ -259,15 +280,38 @@ void MainWindow::buildUi() {
     inspectorScroll->setWidget(inspector);
     stageLayout->addWidget(inspectorScroll);
 
-    statusBar()->showMessage("PARK / 01    •    Parking rules are enforced by the supplied C++ model.");
+    statusBar()->showMessage(
+        QStringLiteral("PARK / 01    \u2022    Parking rules are enforced by the supplied C++ model."));
 }
 
 void MainWindow::selectSpot(int id) {
+    const ParkingSpot* spot = controller_.lot().getSpot(id);
+    if (!spot) return;
     selectedSpot_ = id;
-    refreshUi();
+
+    QString syncedPlate;
+    if (spot->isOccupied() && spot->getVehicle()) {
+        const Vehicle* current = findRegisteredVehicle(selectedVehiclePlate());
+        const bool keepingUnparkedSelection = current && controller_.parkedSpotId(current) < 0;
+        if (!keepingUnparkedSelection) {
+            syncedPlate = QString::fromStdString(spot->getVehicle()->getPlate());
+        }
+    }
+    refreshUi(syncedPlate);
 }
 
-void MainWindow::refreshUi() {
+void MainWindow::onVehicleSelectionChanged() {
+    if (const Vehicle* vehicle = findRegisteredVehicle(selectedVehiclePlate())) {
+        const int parkedAt = controller_.parkedSpotId(vehicle);
+        if (parkedAt > 0 && parkedAt != selectedSpot_) {
+            selectedSpot_ = parkedAt;
+            canvas_->setSelectedSpot(selectedSpot_);
+        }
+    }
+    refreshSelection();
+}
+
+void MainWindow::refreshUi(const QString& preferredPlate) {
     const auto& spots = controller_.lot().getSpots();
     QVector<LotCanvas::Bay> bays;
     int occupied = 0;
@@ -288,17 +332,21 @@ void MainWindow::refreshUi() {
     activeMetric_->setText(QString("%1").arg(charging, 2, 10, QChar('0')));
     registeredMetric_->setText(QString("%1 REGISTERED").arg(static_cast<int>(controller_.vehicles().size())));
 
-    const QString oldPlate = vehicleList_->currentItem() ?
-        vehicleList_->currentItem()->data(Qt::UserRole).toString() : QString();
+    const QString targetPlate = preferredPlate.isEmpty() ? selectedVehiclePlate() : preferredPlate;
     {
         QSignalBlocker blocker(vehicleList_);
         vehicleList_->clear();
         for (const auto& v : controller_.vehicles()) {
             const QString plate = QString::fromStdString(v->getPlate());
             const int parkedAt = controller_.parkedSpotId(v.get());
-            const QString location = parkedAt > 0 ?
-                QString("PARKED  /  BAY %1").arg(parkedAt, 2, 10, QChar('0')) :
-                QStringLiteral("NOT PARKED");
+            const auto* ev = dynamic_cast<const ElectricCar*>(v.get());
+            const bool isCharging = parkedAt > 0 && ev && ev->isCharging();
+            const QString location = isCharging
+                ? QString("CHARGING  /  BAY %1").arg(parkedAt, 2, 10, QChar('0'))
+                : (parkedAt > 0
+                    ? QString("PARKED  /  BAY %1").arg(parkedAt, 2, 10, QChar('0'))
+                    : QStringLiteral("NOT PARKED"));
+
             auto* item = new QListWidgetItem(vehicleList_);
             item->setData(Qt::UserRole, plate);
             item->setSizeHint(QSize(318, 61));
@@ -323,9 +371,16 @@ void MainWindow::refreshUi() {
             rowLayout->addLayout(rowTop);
 
             auto* locationLabel = text(location, "registryLocation", row);
+            if (isCharging) {
+                locationLabel->setStyleSheet("color: #A63E1B; font-weight: 600;");
+            }
             rowLayout->addWidget(locationLabel);
             vehicleList_->setItemWidget(item, row);
-            if (plate == oldPlate) vehicleList_->setCurrentItem(item);
+
+            if (!targetPlate.isEmpty() && plate == targetPlate) {
+                vehicleList_->setCurrentItem(item);
+                vehicleList_->scrollToItem(item);
+            }
         }
     }
     registryEmpty_->setVisible(controller_.vehicles().empty());
@@ -336,24 +391,45 @@ void MainWindow::refreshSelection() {
     const ParkingSpot* selected = controller_.lot().getSpot(selectedSpot_);
     selectedNumber_->setText(QString("%1").arg(selectedSpot_, 2, 10, QChar('0')));
     selectedType_->setText(selected ? spotTypeLabel(selected->getType()) : "SELECT A BAY");
-    selectedPlate_->setText(selected && selected->isOccupied()
-                            ? QString::fromStdString(selected->getVehicle()->getPlate()) : "—");
+
+    if (selected && selected->isOccupied() && selected->getVehicle()) {
+        selectedPlate_->setText(
+            QString("%1  \u2022  %2")
+                .arg(QString::fromStdString(selected->getVehicle()->getPlate()),
+                     vehicleTypeLabel(selected->getVehicle())));
+    } else {
+        selectedPlate_->setText(QStringLiteral("\u2014"));
+    }
+
     const auto* electric = selected ? dynamic_cast<const ElectricCar*>(selected->getVehicle()) : nullptr;
     const bool active = electric && electric->isCharging();
     selectedState_->setText(active ? "CHARGING" :
                             (selected && selected->isOccupied() ? "OCCUPIED" : "AVAILABLE"));
-    selectedState_->setStyleSheet(active ? "color: #A63E1B;" : "color: #45586C;");
+    selectedState_->setStyleSheet(active
+        ? "color: #A63E1B;"
+        : (selected && selected->isOccupied() ? "color: #45586C;" : "color: #1E6B52;"));
 
-    const QString selectedVehiclePlate = vehicleList_->currentItem() ?
-        vehicleList_->currentItem()->data(Qt::UserRole).toString() : QString();
-    const Vehicle* chosenVehicle = nullptr;
-    for (const auto& vehicle : controller_.vehicles()) {
-        if (QString::fromStdString(vehicle->getPlate()) == selectedVehiclePlate) {
-            chosenVehicle = vehicle.get();
-            break;
-        }
+    const Vehicle* chosenVehicle = findRegisteredVehicle(selectedVehiclePlate());
+    const int chosenSpot = chosenVehicle ? controller_.parkedSpotId(chosenVehicle) : -1;
+    const bool alreadyParked = chosenSpot > 0;
+    const bool chosenInSelectedBay = chosenVehicle && chosenSpot == selectedSpot_;
+
+    if (!chosenVehicle) {
+        selectedVehicleStatus_->setText("Selected vehicle: None");
+    } else {
+        const QString vPlate = QString::fromStdString(chosenVehicle->getPlate());
+        const QString vType = vehicleTypeLabel(chosenVehicle);
+        const auto* chosenEv = dynamic_cast<const ElectricCar*>(chosenVehicle);
+        const bool chosenCharging = alreadyParked && chosenEv && chosenEv->isCharging();
+        const QString stateText = chosenCharging
+            ? QString("CHARGING AT BAY %1").arg(chosenSpot, 2, 10, QChar('0'))
+            : (alreadyParked
+                ? QString("PARKED AT BAY %1").arg(chosenSpot, 2, 10, QChar('0'))
+                : QStringLiteral("NOT PARKED"));
+        selectedVehicleStatus_->setText(
+            QString("Selected vehicle: %1 (%2)  \u2014  %3").arg(vPlate, vType, stateText));
     }
-    const bool alreadyParked = chosenVehicle && controller_.parkedSpotId(chosenVehicle) > 0;
+
     // Query the supplied model instead of copying parking compatibility rules into the GUI.
     const bool canPark = chosenVehicle && selected && !alreadyParked && selected->canPark(chosenVehicle);
     parkButton_->setEnabled(canPark);
@@ -361,53 +437,96 @@ void MainWindow::refreshSelection() {
     startChargeButton_->setEnabled(selected && selected->getType() == SpotType::Electric && electric && !active);
     stopChargeButton_->setEnabled(active);
 
-    if (!chosenVehicle) actionHint_->setText("Select a vehicle from the registry to park it.");
-    else if (alreadyParked) actionHint_->setText("This vehicle is already parked. Select its bay to release it.");
-    else if (selected && selected->isOccupied()) actionHint_->setText("This bay is occupied. Release its vehicle first.");
-    else if (!canPark) actionHint_->setText("Incompatible bay. Select a space that accepts this vehicle.");
-    else actionHint_->setText("Ready to park in the selected bay.");
+    if (active) {
+        actionHint_->setText(
+            QString("Bay %1 is actively charging. Stop charging or release the vehicle.")
+                .arg(selectedSpot_, 2, 10, QChar('0')));
+    } else if (chosenInSelectedBay) {
+        if (selected && selected->getType() == SpotType::Electric && electric) {
+            actionHint_->setText("Electric vehicle parked in charging bay. Start charging or release it.");
+        } else {
+            actionHint_->setText("Selected vehicle is parked in this bay. You can release it from here.");
+        }
+    } else if (!chosenVehicle) {
+        if (selected && selected->isOccupied()) {
+            actionHint_->setText(selected->getType() == SpotType::Electric && electric
+                ? "Occupied electric bay. You can start charging or release the vehicle."
+                : "This bay is occupied. Release the vehicle or select another bay.");
+        } else {
+            actionHint_->setText("Select a vehicle from the registry to park it in this bay.");
+        }
+    } else if (alreadyParked) {
+        actionHint_->setText(
+            QString("This vehicle is already parked at Bay %1. Select Bay %1 to release or manage it.")
+                .arg(chosenSpot, 2, 10, QChar('0')));
+    } else if (selected && selected->isOccupied()) {
+        actionHint_->setText(
+            QString("Bay %1 is occupied. Release its vehicle first or choose an available bay.")
+                .arg(selectedSpot_, 2, 10, QChar('0')));
+    } else if (!canPark) {
+        actionHint_->setText("Incompatible bay. Select a space that accepts this vehicle type.");
+    } else {
+        actionHint_->setText(
+            QString("Ready to park %1 in Bay %2.")
+                .arg(selectedVehiclePlate(), QString("%1").arg(selectedSpot_, 2, 10, QChar('0'))));
+    }
 }
 
-void MainWindow::displayResult(const ParkingController::Result& result) {
-    activityMessage_->setText(QString::fromStdString(result.message));
-    if (result.success) {
-        statusBar()->showMessage(QString::fromStdString(result.message), 5000);
-    } else {
+void MainWindow::displayResult(const ParkingController::Result& result, const QString& preferredPlate) {
+    const QString timestamp = QTime::currentTime().toString("HH:mm:ss");
+    const QString msg = QString::fromStdString(result.message);
+    const QString prefix = result.success ? QStringLiteral("OK") : QStringLiteral("ERROR");
+
+    activityMessage_->setText(QString("[%1] %2  \u2014  %3").arg(timestamp, prefix, msg));
+    activityMessage_->setStyleSheet(result.success
+        ? "color: #1E6B52; font-weight: 600;"
+        : "color: #A63E1B; font-weight: 600;");
+    statusBar()->showMessage(
+        QString("%1  \u2022  %2").arg(prefix, msg),
+        result.success ? 5000 : 7000);
+
+    refreshUi(preferredPlate);
+
+    if (!result.success) {
         QMessageBox warning(this);
         warning.setWindowTitle("Parking restriction");
         warning.setIcon(QMessageBox::Warning);
-        warning.setText(QString::fromStdString(result.message));
+        warning.setText(msg);
         warning.setStandardButtons(QMessageBox::Ok);
         warning.setStyleSheet(ParkTheme::messageStyle());
         warning.setAttribute(Qt::WA_StyledBackground, true);
         warning.exec();
     }
-    refreshUi();
 }
 
 void MainWindow::addVehicle() {
     AddVehicleDialog dialog(this);
     if (dialog.exec() != QDialog::Accepted) return;
     const auto result = controller_.addVehicle(dialog.plate(), dialog.kind());
-    displayResult(result);
-    if (result.success) {
-        const QString plate = QString::fromStdString(controller_.vehicles().back()->getPlate());
-        for (int i = 0; i < vehicleList_->count(); ++i) {
-            if (vehicleList_->item(i)->data(Qt::UserRole).toString() == plate) {
-                vehicleList_->setCurrentRow(i);
-                break;
-            }
-        }
-        refreshUi();
-    }
+    const QString newPlate = result.success && !controller_.vehicles().empty()
+        ? QString::fromStdString(controller_.vehicles().back()->getPlate())
+        : QString();
+    displayResult(result, newPlate);
 }
 
 void MainWindow::parkSelected() {
-    const QString plate = vehicleList_->currentItem() ?
-        vehicleList_->currentItem()->data(Qt::UserRole).toString() : QString();
-    displayResult(controller_.parkVehicle(plate.toStdString(), selectedSpot_));
+    displayResult(controller_.parkVehicle(selectedVehiclePlate().toStdString(), selectedSpot_));
 }
 
-void MainWindow::removeSelected() { displayResult(controller_.removeVehicle(selectedSpot_)); }
-void MainWindow::startChargingSelected() { displayResult(controller_.startCharging(selectedSpot_)); }
-void MainWindow::stopChargingSelected() { displayResult(controller_.stopCharging(selectedSpot_)); }
+void MainWindow::removeSelected() {
+    QString releasedPlate;
+    if (const ParkingSpot* spot = controller_.lot().getSpot(selectedSpot_);
+        spot && spot->isOccupied() && spot->getVehicle()) {
+        releasedPlate = QString::fromStdString(spot->getVehicle()->getPlate());
+    }
+    const auto result = controller_.removeVehicle(selectedSpot_);
+    displayResult(result, result.success ? releasedPlate : QString());
+}
+
+void MainWindow::startChargingSelected() {
+    displayResult(controller_.startCharging(selectedSpot_));
+}
+
+void MainWindow::stopChargingSelected() {
+    displayResult(controller_.stopCharging(selectedSpot_));
+}
