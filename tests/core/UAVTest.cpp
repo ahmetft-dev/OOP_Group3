@@ -111,8 +111,11 @@ void testShortestTurnAcrossPi() {
         following.setVelocity(direction(initialHeading));
         following.setPlannedPath({waypoint});
         following.updateAlongPath(step, clearSegment);
-        check(near(following.getSnapshot().headingRad, expectedHeading),
-              "Waypoint following should cross the angular seam by the shorter limited turn.");
+        const double turningTime = step - 1.0 / spec.maxAcceleration;
+        const double expectedRouteHeading = std::remainder(
+            initialHeading + sign * spec.maxTurnRateRadPerSec * turningTime, 2.0 * pi);
+        check(near(following.getSnapshot().headingRad, expectedRouteHeading),
+              "A moving UAV should brake before crossing the angular seam by the shorter limited turn.");
 
         TestUAV steered(spec);
         steered.setVelocity(direction(initialHeading));
@@ -221,6 +224,72 @@ void testPathAndInvalidInput() {
     expectInvalidArgument([&] { TestUAV rejected(invalid); });
 }
 
+void testWaypointTurnsKeepMoving() {
+    UAVSpec spec = exampleSpec();
+    spec.maxAcceleration = 4.0;
+    spec.maxTurnRateRadPerSec = 1.5;
+    const Vec2 corner{20.0, 20.0};
+    const Vec2 goal{20.0, 30.0};
+    constexpr double dt = 0.05;
+    constexpr double tolerance = 1e-9;
+
+    for (bool allowCutback : {true, false}) {
+        TestUAV uav(spec);
+        uav.setPlannedPath({corner, goal});
+        const auto allowsMovement = [allowCutback, corner](Vec2 from, Vec2 to) {
+            return allowCutback || (near(from.y, corner.y) && near(to.y, corner.y)) ||
+                (near(from.x, corner.x) && near(to.x, corner.x));
+        };
+        auto previous = uav.getSnapshot();
+        bool roundedCorner = false;
+        bool stoppedAtCorner = false;
+        for (int tick = 0; tick < 300 && previous.flightMode != FlightMode::Completed; ++tick) {
+            uav.updateAlongPath(dt, allowsMovement);
+            const auto current = uav.getSnapshot();
+            check(std::abs(current.speed - previous.speed) <= spec.maxAcceleration * dt + tolerance,
+                  "A corner should respect the longitudinal acceleration limit");
+            check(std::abs(std::remainder(current.headingRad - previous.headingRad, 2.0 * pi)) <=
+                  spec.maxTurnRateRadPerSec * dt + tolerance, "A corner should respect the turn rate");
+            if (current.position.y > corner.y + tolerance && current.position.x < corner.x - tolerance) {
+                check(allowCutback && current.speed > 0.0, "A clear corner should be rounded while moving");
+                roundedCorner = true;
+            }
+            if (current.position.distanceTo(corner) == 0.0 && current.speed == 0.0) {
+                stoppedAtCorner = true;
+            }
+            previous = current;
+        }
+        check(roundedCorner == allowCutback && stoppedAtCorner != allowCutback,
+              "Keep moving through clear turns and stop when there is no room to turn");
+        check(previous.flightMode == FlightMode::Completed && previous.position.distanceTo(goal) == 0.0 &&
+              previous.speed == 0.0, "Both turns should finish at rest at the exact goal");
+    }
+}
+
+void testReplacingRoutePreservesSpeed() {
+    TestUAV uav(exampleSpec());
+    uav.setPlannedPath({{40.0, 20.0}});
+    uav.updateAlongPath(0.25);
+    const auto moving = uav.getSnapshot();
+    uav.setPlannedPath({{25.0, 20.0}, {50.0, 20.0}});
+    check(moving.speed > 0.0 && uav.getSnapshot().speed == moving.speed,
+          "Installing a replacement route should preserve the current speed");
+
+    auto current = uav.getSnapshot();
+    bool crossed = false;
+    for (int tick = 0; tick < 120 && current.flightMode != FlightMode::Completed; ++tick) {
+        const double previousX = current.position.x;
+        uav.updateAlongPath(0.05);
+        current = uav.getSnapshot();
+        if (previousX < 25.0 && current.position.x >= 25.0) {
+            check(near(current.speed, current.maxSpeed), "A straight intermediate waypoint needs no braking");
+            crossed = true;
+        }
+    }
+    check(crossed && current.position.distanceTo({50.0, 20.0}) == 0.0 && current.speed == 0.0,
+          "The replacement route should stop only at its goal");
+}
+
 void testFlightBehaviorMotionRequests() {
     const PatrolBehavior patrol;
     const EvadeBehavior evade;
@@ -252,5 +321,7 @@ int main() {
     testSteeringAcceleratesAndBrakes();
     testAccelerationAndWaypointArrival();
     testPathAndInvalidInput();
+    testWaypointTurnsKeepMoving();
+    testReplacingRoutePreservesSpeed();
     testFlightBehaviorMotionRequests();
 }

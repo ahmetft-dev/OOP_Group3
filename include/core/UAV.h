@@ -38,7 +38,7 @@ public:
     void setVelocity(Vec2 newVelocity);
     void setTarget(Vec2 newTarget);
     void setPlannedPath(std::vector<Vec2> remainingWaypoints, FlightMode routeMode = FlightMode::FollowingRoute);
-    void clearPlannedPath() noexcept;
+    void clearPlannedPath(bool preserveVelocity = false) noexcept;
     void setFlightMode(FlightMode newMode) noexcept;
     void setCommStatus(CommStatus newStatus) noexcept;
     void orderReturnHome(Vec2 base);
@@ -53,9 +53,24 @@ protected:
     virtual std::optional<Vec2> selectNextMissionTarget() noexcept { return std::nullopt; }
 
 private:
+    struct RouteTurn {
+        Vec2 entry;
+        Vec2 exit;
+        double entryHeading;
+        double sweep;
+        double radius;
+        double speed;
+        double progress = 0.0;
+        bool entered = false;
+
+        Vec2 pointAt(double angle) const noexcept;
+    };
+
+    std::optional<RouteTurn> planTurn(Vec2 position, Vec2 waypoint, Vec2 next,
+                                      double speed, const MovementCheck& allowsMovement) const;
     Vec2 limitVelocity(Vec2 desiredVelocity) const;
     void changeMissionTarget(Vec2 newTarget) noexcept;
-    void discardPath() noexcept;
+    void discardPath(bool preserveVelocity = false) noexcept;
     void completePath(double dt, double arrivalTime);
     double energyRateWhPerSecond() const noexcept;
     double poweredTime(double dt) const noexcept;
@@ -75,6 +90,7 @@ private:
     CommStatus commStatus = CommStatus::Disconnected;
     std::vector<Vec2> plannedPath;
     std::size_t nextWaypoint = 0;
+    std::optional<RouteTurn> routeTurn;
 };
 
 #endif

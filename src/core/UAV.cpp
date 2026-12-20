@@ -15,6 +15,7 @@ constexpr double secondsPerHour = 3600.0;
 constexpr double returnReserveRatio = 0.20;
 constexpr double twoPi = 6.28318530717958647692;
 constexpr double headingTolerance = 1e-12;
+constexpr double maxTurnSegmentAngle = 0.1;
 
 struct SpeedStep {
     double distance;
@@ -67,37 +68,40 @@ double stoppingDistance(double speed, double acceleration) {
 }
 
 WaypointStep advanceToWaypoint(double distance, double speed, double speedLimit,
-                               double acceleration, double dt) {
-    const double brakeDistance = stoppingDistance(speed, acceleration);
+                               double acceleration, double dt, double arrivalSpeed = 0.0) {
+    const double brakeDistance = (0.5 * speed + 0.5 * arrivalSpeed) *
+        (std::max(0.0, speed - arrivalSpeed) / acceleration);
     if (brakeDistance >= distance) {
         // An incoming steering command can leave too little distance to brake
         // fully. Brake as much as possible and stop at the waypoint itself.
         const double arrivalTime = (distance / speed) *
-            (2.0 / (1.0 + std::sqrt(1.0 - distance / brakeDistance)));
+            (2.0 / (1.0 + std::sqrt(1.0 - distance / stoppingDistance(speed, acceleration))));
         if (dt >= arrivalTime) {
-            return {{distance, 0.0}, arrivalTime, true};
+            return {{distance, arrivalSpeed}, arrivalTime, true};
         }
-        return {advanceSpeed(speed, 0.0, acceleration, dt), dt, false};
+        return {advanceSpeed(speed, arrivalSpeed, acceleration, dt), dt, false};
     }
 
-    // Choose the peak speed that leaves enough room to brake to zero.
+    // Accelerate only as far as the remaining distance allows before braking.
     const double peakSpeed = std::min(speedLimit,
-        std::hypot(speed / std::sqrt(2.0), std::sqrt(acceleration) * std::sqrt(distance)));
+        std::max(arrivalSpeed, std::hypot(std::hypot(speed, arrivalSpeed) / std::sqrt(2.0),
+                                          std::sqrt(acceleration) * std::sqrt(distance))));
     const double rampTime = std::abs(peakSpeed - speed) / acceleration;
     const double rampDistance = (0.5 * speed + 0.5 * peakSpeed) * rampTime;
-    const double cruiseDistance = std::max(0.0,
-        distance - rampDistance - stoppingDistance(peakSpeed, acceleration));
+    const double brakeTime = (peakSpeed - arrivalSpeed) / acceleration;
+    const double cruiseDistance = std::max(0.0, distance - rampDistance -
+        (0.5 * peakSpeed + 0.5 * arrivalSpeed) * brakeTime);
     const double cruiseTime = cruiseDistance / peakSpeed;
-    const double arrivalTime = rampTime + cruiseTime + peakSpeed / acceleration;
+    const double arrivalTime = rampTime + cruiseTime + brakeTime;
     if (dt >= arrivalTime) {
-        return {{distance, 0.0}, arrivalTime, true};
+        return {{distance, arrivalSpeed}, arrivalTime, true};
     }
 
     const double rampElapsed = std::min(dt, rampTime);
     const SpeedStep ramp = advanceSpeed(speed, peakSpeed, acceleration, rampElapsed);
     const double cruiseElapsed = std::min(dt - rampElapsed, cruiseTime);
     const double brakeElapsed = dt - rampElapsed - cruiseElapsed;
-    const SpeedStep brake = advanceSpeed(ramp.speed, 0.0, acceleration, brakeElapsed);
+    const SpeedStep brake = advanceSpeed(ramp.speed, arrivalSpeed, acceleration, brakeElapsed);
     return {{ramp.distance + ramp.speed * cruiseElapsed + brake.distance, brake.speed}, dt, false};
 }
 
@@ -180,6 +184,60 @@ bool UAV::advanceMission() noexcept {
     return true;
 }
 
+Vec2 UAV::RouteTurn::pointAt(double angle) const noexcept {
+    const Vec2 along = headingDirection(entryHeading);
+    const Vec2 normal{-along.y, along.x};
+    const double halfSine = std::sin(angle / 2.0);
+    return entry + along * (radius * std::sin(angle)) +
+        normal * (std::copysign(radius, sweep) * (2.0 * halfSine * halfSine));
+}
+
+std::optional<UAV::RouteTurn> UAV::planTurn(Vec2 position, Vec2 waypoint, Vec2 next,
+                                            double speed, const MovementCheck& allowsMovement) const {
+    const Vec2 inbound = waypoint - position;
+    const Vec2 outbound = next - waypoint;
+    const double incomingLength = inbound.length();
+    const double outgoingLength = outbound.length();
+    const double heading = std::atan2(inbound.y, inbound.x);
+    const double sweep = headingDifference(heading, std::atan2(outbound.y, outbound.x));
+    const double angle = std::abs(sweep);
+    if (outgoingLength == 0.0 || angle <= 1e-4 || angle >= twoPi / 2.0 - 1e-4) {
+        return std::nullopt;
+    }
+
+    // Keep room on both legs for adjacent turns and for braking at the goal.
+    const double trim = 0.25 * std::min(incomingLength, outgoingLength);
+    const Vec2 entry = waypoint - inbound.normalized() * trim;
+    const Vec2 exit = waypoint + outbound.normalized() * trim;
+    const double radius = trim / std::tan(angle / 2.0);
+    const double approachLength = position.distanceTo(entry);
+    const double turnSpeed = std::min({maxSpeed, radius * maxTurnRateRadPerSec,
+        std::sqrt(maxAcceleration) * std::sqrt(radius),
+        std::sqrt(maxAcceleration) * std::sqrt(2.0) * std::sqrt(approachLength)});
+    if (turnSpeed <= 0.0 || !std::isfinite(radius) || radius <= 0.0 ||
+        turnSpeed / radius == 0.0 ||
+        entry.distanceTo(waypoint) == 0.0 || exit.distanceTo(waypoint) == 0.0 ||
+        stoppingDistance(speed, maxAcceleration) - stoppingDistance(turnSpeed, maxAcceleration) > approachLength) {
+        return std::nullopt;
+    }
+
+    RouteTurn turn{entry, exit, heading, sweep, radius, turnSpeed};
+    if (allowsMovement) {
+        Vec2 previous = entry;
+        for (double offset = maxTurnSegmentAngle; offset < angle; offset += maxTurnSegmentAngle) {
+            const Vec2 point = turn.pointAt(offset);
+            if (!allowsMovement(previous, point)) {
+                return std::nullopt;
+            }
+            previous = point;
+        }
+        if (!allowsMovement(previous, exit)) {
+            return std::nullopt;
+        }
+    }
+    return turn;
+}
+
 void UAV::updateAlongPath(double dt, const MovementCheck& allowsMovement) {
     validateTimeStep(dt);
     if (flightState.isStopped()) {
@@ -200,7 +258,36 @@ void UAV::updateAlongPath(double dt, const MovementCheck& allowsMovement) {
     std::size_t reached = nextWaypoint;
 
     while (reached < plannedPath.size()) {
-        const Vec2 waypoint = plannedPath[reached];
+        if (routeTurn && routeTurn->entered) {
+            if (remainingTime == 0.0) {
+                break;
+            }
+            auto& turn = *routeTurn;
+            const double totalAngle = std::abs(turn.sweep);
+            const double remainingAngle = totalAngle - turn.progress;
+            const double rate = turn.speed / turn.radius;
+            const double angleStep = std::min(remainingAngle, maxTurnSegmentAngle);
+            const double elapsed = std::min(remainingTime, angleStep / rate);
+            const bool finished = remainingAngle / rate <= elapsed;
+            turn.progress = finished ? totalAngle : std::min(totalAngle, turn.progress + elapsed * rate);
+            const Vec2 nextPosition = finished ? turn.exit : turn.pointAt(turn.progress);
+            if (allowsMovement && !allowsMovement(position, nextPosition)) {
+                pathVelocity = {};
+                routeTurn.reset();
+                break;
+            }
+            position = nextPosition;
+            pathHeading = std::remainder(turn.entryHeading + std::copysign(turn.progress, turn.sweep), twoPi);
+            pathVelocity = headingDirection(pathHeading) * turn.speed;
+            remainingTime -= elapsed;
+            if (finished) {
+                ++reached;
+                routeTurn.reset();
+            }
+            continue;
+        }
+
+        const Vec2 waypoint = routeTurn ? routeTurn->entry : plannedPath[reached];
         const Vec2 offset = waypoint - position;
         const double distance = offset.length();
         if (distance == 0.0) {
@@ -241,12 +328,31 @@ void UAV::updateAlongPath(double dt, const MovementCheck& allowsMovement) {
         }
         pathHeading = targetHeading;
 
+        double arrivalSpeed = 0.0;
+        if (!routeTurn && !hasReturnOrder() && reached + 1 < plannedPath.size()) {
+            const Vec2 outgoing = plannedPath[reached + 1] - waypoint;
+            const double turnAngle = std::abs(headingDifference(targetHeading, std::atan2(outgoing.y, outgoing.x)));
+            if (outgoing.length() > 0.0 && turnAngle <= headingTolerance) {
+                const double accelerationReach = std::hypot(pathVelocity.length(),
+                    std::sqrt(maxAcceleration) * std::sqrt(distance) * std::sqrt(2.0));
+                arrivalSpeed = std::min({maxSpeed, accelerationReach,
+                    std::sqrt(maxAcceleration) * std::sqrt(outgoing.length()) * std::sqrt(2.0)});
+            } else {
+                routeTurn = planTurn(position, waypoint, plannedPath[reached + 1], pathVelocity.length(), allowsMovement);
+            }
+        }
+        const Vec2 destination = routeTurn ? routeTurn->entry : waypoint;
+        if (routeTurn) {
+            arrivalSpeed = routeTurn->speed;
+        }
+        const double remainingDistance = position.distanceTo(destination);
         const WaypointStep step = advanceToWaypoint(
-            distance, pathVelocity.length(), maxSpeed, maxAcceleration, remainingTime);
-        const Vec2 nextPosition = step.arrived ? waypoint :
-            position + direction * std::min(distance, step.travel.distance);
+            remainingDistance, pathVelocity.length(), maxSpeed, maxAcceleration, remainingTime, arrivalSpeed);
+        const Vec2 nextPosition = step.arrived ? destination :
+            position + direction * std::min(remainingDistance, step.travel.distance);
         if (allowsMovement && !allowsMovement(position, nextPosition)) {
             pathVelocity = {};
+            routeTurn.reset();
             break;
         }
 
@@ -254,9 +360,13 @@ void UAV::updateAlongPath(double dt, const MovementCheck& allowsMovement) {
         pathVelocity = direction * step.travel.speed;
         remainingTime -= step.elapsed;
         // The position can round to the waypoint at the end of a braking step.
-        if (step.arrived || position.distanceTo(waypoint) == 0.0) {
-            pathVelocity = {};
-            ++reached;
+        if (step.arrived || position.distanceTo(destination) == 0.0) {
+            pathVelocity = direction * arrivalSpeed;
+            if (routeTurn) {
+                routeTurn->entered = true;
+            } else {
+                ++reached;
+            }
         } else {
             break;
         }
@@ -281,6 +391,7 @@ void UAV::updateWithSteering(double dt, Vec2 desiredVelocity, bool avoidanceActi
         updateAlongPath(dt, allowsMovement);
         return;
     }
+    routeTurn.reset();
 
     const auto skipReachedWaypoints = [this](std::size_t index, Vec2 position) {
         while (index < plannedPath.size() && position.distanceTo(plannedPath[index]) == 0.0) {
@@ -445,6 +556,7 @@ void UAV::setVelocity(Vec2 newVelocity) {
         return;
     }
     velocity = limited;
+    routeTurn.reset();
     if (velocity.x != 0.0 || velocity.y != 0.0) {
         headingRad = std::atan2(velocity.y, velocity.x);
     }
@@ -482,24 +594,28 @@ void UAV::setPlannedPath(std::vector<Vec2> remainingWaypoints, FlightMode routeM
     }
     plannedPath = std::move(remainingWaypoints);
     nextWaypoint = 0;
-    velocity = {};
+    routeTurn.reset();
+    if (plannedPath.empty() || hasReturnOrder() || routeMode == FlightMode::ReturningHome) {
+        velocity = {};
+    }
     flightState.assignRoute(routeMode, !plannedPath.empty());
     if (plannedPath.empty() && !hasReturnOrder()) {
         onMissionArrival();
     }
 }
 
-void UAV::clearPlannedPath() noexcept {
-    if (!plannedPath.empty()) {
-        discardPath();
-    }
+void UAV::clearPlannedPath(bool preserveVelocity) noexcept {
+    discardPath(preserveVelocity);
     flightState.clearRoute();
 }
 
-void UAV::discardPath() noexcept {
+void UAV::discardPath(bool preserveVelocity) noexcept {
     plannedPath.clear();
     nextWaypoint = 0;
-    velocity = {};
+    routeTurn.reset();
+    if (!preserveVelocity) {
+        velocity = {};
+    }
 }
 
 void UAV::completePath(double dt, double arrivalTime) {
