@@ -382,11 +382,15 @@ Core applies maximum speed, turn rate and acceleration to path following and
 steering. Heading changes follow the shortest wrapped angle. The acceleration
 limit governs changes in speed along the direction of travel.
 
-Path following brakes to a stop at each waypoint and spends any remaining
-step time turning or moving toward the next one. A non-avoidance steering
-command traveling along the line to a waypoint also brakes for arrival. If
-the remaining distance is too short for full braking, arrival still stops at
-the waypoint.
+Mission route following carries speed through straight intermediate waypoints
+and uses a slower, obstacle-checked arc at corners with room to turn. It can
+stop and turn in place at a blocked corner or reversal. Installing a valid
+replacement mission route preserves current velocity, and a changed heading
+can require controlled braking. Final arrival still stops at the exact goal.
+Return routes use the stop-and-turn model used by the energy estimate.
+A non-avoidance steering command aligned with a waypoint also brakes for
+arrival. If the remaining distance is too short for full braking, arrival
+still stops at the waypoint.
 
 Core checks each movement segment against the map boundary, obstacles and
 no-fly zones. A rejected segment stops translation. A steering command can

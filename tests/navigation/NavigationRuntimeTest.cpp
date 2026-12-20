@@ -152,8 +152,8 @@ void testLiveObstacleReplansRoute() {
     const auto changed = runtime.getSnapshot();
     check(changed.running && changed.simTimeSec == before.simTimeSec && changed.mapRevision == 1 &&
           changed.obstacles.size() == 1 && changed.noFlyZones.empty() &&
-          changed.uavs.front().plannedPath.empty(),
-          "Adding an obstacle publishes the map change and invalidates the route immediately");
+          changed.uavs.front().plannedPath.empty() && changed.uavs.front().speed == before.uavs.front().speed,
+          "Adding an obstacle invalidates the old route without resetting the current speed");
 
     runtime.step(0.05);
     auto uav = runtime.getSnapshot().uavs.front();

@@ -630,7 +630,7 @@ void SimulationEngine::addNoFlyZone(const ZoneSpec& zone) {
 
 void SimulationEngine::invalidatePlannedPaths() noexcept {
     for (auto& aircraft : uavs) {
-        aircraft.uav->clearPlannedPath();
+        aircraft.uav->clearPlannedPath(pathPlanner && !aircraft.uav->hasReturnOrder());
         aircraft.needsPath = aircraft.uav->acceptsRoute();
         aircraft.returnPlan.reset();
         if (aircraft.needsPath) {
