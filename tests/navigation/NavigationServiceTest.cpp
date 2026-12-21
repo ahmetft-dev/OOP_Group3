@@ -42,6 +42,76 @@ CommStatus findStatus(const std::vector<CommStatusUpdate>& updates, int id) {
     throw std::runtime_error("Communication update not found");
 }
 
+void testCircleFormationStability() {
+    NavigationService navigation;
+
+    WorldSnapshot circle;
+    circle.running = true;
+    circle.formation = FormationType::Circle;
+    circle.map = {2000.0, 2000.0, 10.0};
+
+    auto leader = makeUav(1, UAVType::Recon, {600.0, 600.0}, 20.0, 80.0);
+    leader.flightMode = FlightMode::FollowingRoute;
+    leader.velocity = {10.0, 0.0};
+    leader.headingRad = 0.0;
+    leader.target = {1500.0, 600.0};
+    leader.plannedPath = {leader.target};
+
+    // For six aircraft and 70-unit spacing, the circle radius is 70.
+    const double side = 70.0 * std::sqrt(3.0) / 2.0;
+    auto follower = makeUav(2, UAVType::Cargo, {565.0, 600.0 + side}, 20.0, 80.0);
+    follower.flightMode = FlightMode::FollowingRoute;
+    follower.velocity = {10.0, 0.0};
+    follower.target = {1500.0, 700.0};
+    follower.plannedPath = {follower.target};
+
+    circle.uavs = {leader, follower};
+    const std::vector<Vec2> remotePositions = {
+        {900.0, 300.0}, {900.0, 900.0}, {300.0, 300.0}, {300.0, 900.0}
+    };
+    int id = 3;
+    for (const Vec2 position : remotePositions) {
+        auto member = makeUav(id++, UAVType::Recon, position, 20.0, 80.0);
+        member.flightMode = FlightMode::FollowingRoute;
+        member.target = {1500.0, position.y};
+        member.plannedPath = {member.target};
+        circle.uavs.push_back(member);
+    }
+
+    const auto original = navigation.computeSteering(circle);
+    const SteeringCommand* base = findCommand(original, 2);
+    check(base != nullptr, "Circle follower receives steering");
+    check(std::abs(base->desiredVelocity.y) < 2.0,
+          "Six-UAV circle uses safe 70-unit spacing");
+    check(findCommand(original, 1) == nullptr,
+          "Leader stays on route when formation members are separated");
+
+    WorldSnapshot turned = circle;
+    turned.uavs.front().headingRad = 1.2;
+    const auto rotated = navigation.computeSteering(turned);
+    const SteeringCommand* afterTurn = findCommand(rotated, 2);
+    check(afterTurn != nullptr &&
+          base->desiredVelocity.distanceTo(afterTurn->desiredVelocity) < 1e-9,
+          "Circle slots do not rotate with a transient leader heading");
+    check(turned.uavs.front().headingRad == 1.2,
+          "Steering does not modify the input world snapshot");
+
+    turned.uavs.front().plannedPath.insert(
+        turned.uavs.front().plannedPath.begin(), turned.uavs.front().position);
+    const auto withCoincidentWaypoint = navigation.computeSteering(turned);
+    const SteeringCommand* afterWaypoint = findCommand(withCoincidentWaypoint, 2);
+    check(afterWaypoint != nullptr &&
+          base->desiredVelocity.distanceTo(afterWaypoint->desiredVelocity) < 1e-9,
+          "Circle skips a waypoint coincident with the leader");
+
+    // A genuinely unsafe neighbor must still trigger leader collision avoidance.
+    circle.uavs[1].position = {610.0, 600.0};
+    const auto close = navigation.computeSteering(circle);
+    const SteeringCommand* leaderAvoidance = findCommand(close, 1);
+    check(leaderAvoidance != nullptr && leaderAvoidance->avoidanceActive,
+          "Leader collision avoidance remains enabled for real hazards");
+}
+
 int main() {
     try {
         NavigationService navigation;
@@ -222,6 +292,8 @@ int main() {
         formation.running = false;
 
         check(navigation.computeSteering(formation).empty(), "Paused simulation has no steering");
+
+        testCircleFormationStability();
 
         std::cout << "NavigationService tests passed\n";
         return 0;

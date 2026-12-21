@@ -28,6 +28,7 @@ private:
     BoidsCalculator boids_;
     CollisionAvoidance collision_;
     FormationController formation_;
+    FormationController circleFormation_{70.0};
     CommNetworkGraph communications_;
     RelayCoordinator relay_;
 };
