@@ -186,7 +186,33 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
                 }
             }
 
-            formationTargets = formation_.calculateTargets(formationWorld, leaderId, world.formation);
+            // Only the circle orientation follows the planned route, not a temporary
+            // heading change caused by collision avoidance.
+            if (world.formation == FormationType::Circle) {
+                Vec2 direction{};
+                for (const Vec2& waypoint : first->plannedPath) {
+                    const Vec2 candidate = waypoint - first->position;
+                    if (std::isfinite(candidate.x) && std::isfinite(candidate.y) &&
+                        candidate.length() > 1e-6) {
+                        direction = candidate;
+                        break;
+                    }
+                }
+
+                if (direction.length() <= 1e-6) {
+                    direction = first->target - first->position;
+                }
+
+                if (std::isfinite(direction.x) && std::isfinite(direction.y) &&
+                    direction.length() > 1e-6) {
+                    // first belongs to formationWorld: the actual UAV heading is untouched.
+                    first->headingRad = std::atan2(direction.y, direction.x);
+                }
+            }
+
+            const FormationController& controller =
+                world.formation == FormationType::Circle ? circleFormation_ : formation_;
+            formationTargets = controller.calculateTargets(formationWorld, leaderId, world.formation);
         }
     }
 
