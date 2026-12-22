@@ -487,7 +487,11 @@ void UAV::updateWithSteering(double dt, Vec2 desiredVelocity, bool avoidanceActi
     // full forward speed while its heading catches up.
     const double headingError = requestedSpeed > 0.0 ?
         std::abs(headingDifference(headingRad, std::atan2(requested.y, requested.x))) : 0.0;
-    const double turnSpeedFactor = std::max(0.15, std::cos(std::min(headingError, twoPi * 0.25)));
+    // When stationary there is no forward momentum to scrub off: preserve
+    // normal takeoff acceleration (and the established Core steering behavior).
+    // Once moving, brake ahead of sharp direction changes.
+    const double turnSpeedFactor = speed > 1e-6 ?
+        std::max(0.15, std::cos(std::min(headingError, twoPi * 0.25))) : 1.0;
     const double controlledSpeed = requestedSpeed * turnSpeedFactor;
     SpeedStep travel = advanceSpeed(speed, controlledSpeed, maxAcceleration, travelTime);
     Vec2 end = start + direction * travel.distance;
