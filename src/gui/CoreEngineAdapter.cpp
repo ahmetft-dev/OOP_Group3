@@ -270,7 +270,7 @@ void CoreEngineAdapter::step(double dt) {
         const auto relays = navigation_.assignRelayTargets(engine_->getSnapshot());
         engine_->applyRelayAssignments(relays);
 
-        const auto steering = navigation_.computeSteering(engine_->getSnapshot());
+        const auto steering = navigation_.computeSteering(engine_->getSnapshot(), dt);
         engine_->step(dt, steering);
 
         const auto after = engine_->getSnapshot();

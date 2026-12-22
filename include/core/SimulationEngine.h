@@ -59,10 +59,13 @@ private:
         std::optional<ActiveRelayAssignment> relayAssignment = std::nullopt;
         std::optional<ReturnPlan> returnPlan = std::nullopt;
         std::optional<ReturnEnergyEstimate> returnEnergy = std::nullopt;
+        std::optional<std::string> routeIssue = std::nullopt;
+        double blockedSeconds = 0.0;
+        bool retryingBlockedRoute = false;
     };
 
     RuntimeUav& findUav(int uavId);
-    static void updateTarget(RuntimeUav& aircraft, Vec2 target);
+    static void updateTarget(RuntimeUav& aircraft, Vec2 target, bool preserveVelocity = false);
     static void setRelayAssignment(RuntimeUav& aircraft, std::optional<ActiveRelayAssignment> assignment) noexcept;
     void beginReturnHome(RuntimeUav& aircraft);
     void checkReturnAfterMovement(RuntimeUav& aircraft);
@@ -73,6 +76,8 @@ private:
     bool canReuseReturnPlan(const ReturnPlan& plan, const UAV& uav) const;
     void invalidatePlannedPaths() noexcept;
     bool allowsMovement(Vec2 from, Vec2 to) const;
+    const char* movementBlockReason(Vec2 from, Vec2 to) const;
+    bool routeIsClear(Vec2 start, const std::vector<Vec2>& waypoints) const;
     void validateNewZoneId(const std::string& id) const;
 
     Scenario initialScenario;

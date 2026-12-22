@@ -177,6 +177,7 @@ void UAV::update(double dt) {
 }
 
 void UAV::stepFlight(double dt, const SteeringCommand* steering, const MovementCheck& allowsMovement) {
+    movementBlocked = false;
     const bool returningHome = flightState.hasReturnOrder();
     const SteeringCommand* request = returningHome || flightState.acceptsSteering() ? steering : nullptr;
     const FlightBehavior& behavior = selectFlightBehavior(returningHome, request);
@@ -280,6 +281,7 @@ void UAV::followRoute(double dt, double speedLimit, const MovementCheck& allowsM
 
     RouteMotion motion{getPosition(), velocity, headingRad, nextWaypoint, routeCorner};
     const double elapsed = advanceRoute(motion, plannedPath, poweredTime(dt), speedLimit, allowsMovement);
+    movementBlocked = motion.blocked;
     gps.update(motion.position);
     setPosition(motion.position);
     headingRad = motion.heading;
@@ -295,7 +297,7 @@ void UAV::followRoute(double dt, double speedLimit, const MovementCheck& allowsM
 
 double UAV::advanceRoute(RouteMotion& motion, const std::vector<Vec2>& waypoints,
                          double duration, double speedLimit, const MovementCheck& allowsMovement) const {
-    auto& [position, pathVelocity, pathHeading, reached, corner] = motion;
+    auto& [position, pathVelocity, pathHeading, reached, corner, blocked] = motion;
     double elapsedTotal = 0.0;
     double remainingTime = duration;
     const auto spendTime = [&](double elapsed) {
@@ -320,6 +322,7 @@ double UAV::advanceRoute(RouteMotion& motion, const std::vector<Vec2>& waypoints
             if (allowsMovement && !allowsMovement(position, nextPosition)) {
                 pathVelocity = {};
                 corner.reset();
+                blocked = true;
                 break;
             }
             position = nextPosition;
@@ -357,6 +360,7 @@ double UAV::advanceRoute(RouteMotion& motion, const std::vector<Vec2>& waypoints
                 const Vec2 nextPosition = position + pathVelocity.normalized() * braking.distance;
                 if (allowsMovement && !allowsMovement(position, nextPosition)) {
                     pathVelocity = {};
+                    blocked = true;
                     break;
                 }
                 position = nextPosition;
@@ -418,6 +422,7 @@ double UAV::advanceRoute(RouteMotion& motion, const std::vector<Vec2>& waypoints
         if (allowsMovement && !allowsMovement(position, nextPosition)) {
             pathVelocity = {};
             corner.reset();
+            blocked = true;
             break;
         }
 
@@ -492,7 +497,25 @@ void UAV::updateWithSteering(double dt, Vec2 desiredVelocity, bool avoidanceActi
     // Once moving, brake ahead of sharp direction changes.
     const double turnSpeedFactor = speed > 1e-6 ?
         std::max(0.15, std::cos(std::min(headingError, twoPi * 0.25))) : 1.0;
-    const double controlledSpeed = requestedSpeed * turnSpeedFactor;
+    double controlledSpeed = requestedSpeed * turnSpeedFactor;
+    const double reactionDistance = speed * travelTime;
+    double far = stoppingDistance(std::max(speed, controlledSpeed), maxAcceleration) + reactionDistance;
+    if (allowsMovement && controlledSpeed > 0.0 && travelTime > 0.0 &&
+        std::isfinite(far) && !allowsMovement(start, start + direction * far)) {
+        double near = 0.0;
+        // Find the clear room along the proposed heading before accelerating into it.
+        for (int i = 0; i < 16; ++i) {
+            const double middle = near + (far - near) * 0.5;
+            if (allowsMovement(start, start + direction * middle)) {
+                near = middle;
+            } else {
+                far = middle;
+            }
+        }
+        controlledSpeed = std::min(controlledSpeed,
+            brakingSpeed(std::max(0.0, near - reactionDistance), maxAcceleration));
+        movementBlocked = near <= 1e-4;
+    }
     SpeedStep travel = advanceSpeed(speed, controlledSpeed, maxAcceleration, travelTime);
     Vec2 end = start + direction * travel.distance;
     if (!avoidanceActive && reached < plannedPath.size() && requestedSpeed > 0.0) {
@@ -500,9 +523,10 @@ void UAV::updateWithSteering(double dt, Vec2 desiredVelocity, bool avoidanceActi
         const Vec2 offset = waypoint - start;
         const double distance = offset.length();
         const double waypointHeading = std::atan2(offset.y, offset.x);
-        if (distance > 0.0 && std::abs(headingDifference(nextHeading, waypointHeading)) <= headingTolerance) {
+        if (distance > 0.0 && controlledSpeed > 0.0 &&
+            std::abs(headingDifference(nextHeading, waypointHeading)) <= headingTolerance) {
             const WaypointStep step = advanceToWaypoint(
-                distance, speed, requestedSpeed, maxAcceleration, travelTime);
+                distance, speed, controlledSpeed, maxAcceleration, travelTime);
             travel = step.travel;
             arrivalTime = step.elapsed;
             end = step.arrived ? waypoint : start + offset * std::min(1.0, travel.distance / distance);
@@ -515,6 +539,7 @@ void UAV::updateWithSteering(double dt, Vec2 desiredVelocity, bool avoidanceActi
         velocity = direction * travel.speed;
     } else {
         velocity = {};
+        movementBlocked = true;
     }
     headingRad = nextHeading;
 
@@ -623,7 +648,7 @@ void UAV::setVelocity(Vec2 newVelocity) {
     }
 }
 
-void UAV::setTarget(Vec2 newTarget) {
+void UAV::setTarget(Vec2 newTarget, bool preserveVelocity) {
     if (!isFinitePoint(newTarget)) {
         throw std::invalid_argument("UAV target must have finite coordinates.");
     }
@@ -631,13 +656,13 @@ void UAV::setTarget(Vec2 newTarget) {
         if (flightState.hasReturnOrder()) {
             throw std::logic_error("The UAV is reserved for a low-battery return until reset.");
         }
-        changeMissionTarget(newTarget);
+        changeMissionTarget(newTarget, preserveVelocity);
         onMissionTargetChanged(newTarget);
     }
 }
 
-void UAV::changeMissionTarget(Vec2 newTarget) noexcept {
-    clearPlannedPath();
+void UAV::changeMissionTarget(Vec2 newTarget, bool preserveVelocity) noexcept {
+    clearPlannedPath(preserveVelocity);
     target = newTarget;
     flightState.changeTarget();
 }
