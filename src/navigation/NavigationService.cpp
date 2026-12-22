@@ -10,6 +10,8 @@ namespace {
 
 constexpr double formationGain = 0.4;
 constexpr double boidsWeight = 0.1;
+constexpr double formationSlewRate = 0.65; // radians / second
+constexpr double fullCircle = 6.28318530717958647692;
 
 bool continuesStraight(Vec2 incoming, Vec2 outgoing) {
     const double incomingScale = std::max(std::abs(incoming.x), std::abs(incoming.y));
@@ -113,6 +115,9 @@ bool hasClearSegment(const WorldSnapshot& world, Vec2 start, Vec2 goal) {
 void NavigationService::configureFromScenario(const Scenario& scenario) {
     auto next = std::make_unique<DynamicReplanner>(scenario);
     replanner_ = std::move(next);
+    formationHeading_.reset();
+    formationLeaderId_ = -1;
+    previousFormation_ = FormationType::None;
 }
 
 PathResult NavigationService::planPath(Vec2 start, Vec2 goal) {
@@ -150,7 +155,10 @@ void NavigationService::onMapChanged(const MapChange& change) {
     replanner_->onMapChanged(change);
 }
 
-std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnapshot& world) {
+std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnapshot& world, double dt) {
+    if (!std::isfinite(dt) || dt <= 0.0) {
+        throw std::invalid_argument("Formation steering step must be positive and finite");
+    }
     std::vector<SteeringCommand> commands;
 
     if (!world.running || world.uavs.empty()) {
@@ -186,34 +194,50 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
                 }
             }
 
-            // Only the circle orientation follows the planned route, not a temporary
-            // heading change caused by collision avoidance.
-            if (world.formation == FormationType::Circle) {
-                Vec2 direction{};
-                for (const Vec2& waypoint : first->plannedPath) {
-                    const Vec2 candidate = waypoint - first->position;
-                    if (std::isfinite(candidate.x) && std::isfinite(candidate.y) &&
-                        candidate.length() > 1e-6) {
-                        direction = candidate;
-                        break;
-                    }
-                }
-
-                if (direction.length() <= 1e-6) {
-                    direction = first->target - first->position;
-                }
-
-                if (std::isfinite(direction.x) && std::isfinite(direction.y) &&
-                    direction.length() > 1e-6) {
-                    // first belongs to formationWorld: the actual UAV heading is untouched.
-                    first->headingRad = std::atan2(direction.y, direction.x);
+            // Both formations follow the route instead of the leader's temporary
+            // avoidance heading. A stored axis avoids 90-degree target jumps at turns.
+            Vec2 direction{};
+            for (const Vec2& waypoint : first->plannedPath) {
+                const Vec2 candidate = waypoint - first->position;
+                if (std::isfinite(candidate.x) && std::isfinite(candidate.y) &&
+                    candidate.length() > 1e-6) {
+                    direction = candidate;
+                    break;
                 }
             }
+            if (direction.length() <= 1e-6) {
+                direction = first->target - first->position;
+            }
+            if (!std::isfinite(direction.x) || !std::isfinite(direction.y) ||
+                direction.length() <= 1e-6) {
+                direction = {std::cos(first->headingRad), std::sin(first->headingRad)};
+            }
 
+            const double desiredHeading = std::atan2(direction.y, direction.x);
+            if (!formationHeading_ || formationLeaderId_ != leaderId ||
+                previousFormation_ != world.formation) {
+                formationHeading_ = desiredHeading;
+            } else {
+                const double difference = std::remainder(desiredHeading - *formationHeading_, fullCircle);
+                const double maxStep = formationSlewRate * dt;
+                formationHeading_ = std::remainder(
+                    *formationHeading_ + std::clamp(difference, -maxStep, maxStep), fullCircle);
+            }
+            formationLeaderId_ = leaderId;
+            previousFormation_ = world.formation;
+
+            // The real world and the leader's Core heading are never mutated.
+            first->headingRad = *formationHeading_;
             const FormationController& controller =
                 world.formation == FormationType::Circle ? circleFormation_ : formation_;
             formationTargets = controller.calculateTargets(formationWorld, leaderId, world.formation);
         }
+    }
+
+    if (world.formation == FormationType::None || formationTargets.empty()) {
+        formationHeading_.reset();
+        formationLeaderId_ = -1;
+        previousFormation_ = FormationType::None;
     }
 
     for (const auto& uav : world.uavs) {
@@ -248,7 +272,10 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
             continue;
         }
 
-        const Vec2 adjustment = boids_.calculateAdjustment(uav, world) * boidsWeight;
+        // Slot tracking replaces flock cohesion/alignment. Collision avoidance
+        // still applies in both formation and independent flight modes.
+        const Vec2 adjustment = formationControl ? Vec2{} :
+            boids_.calculateAdjustment(uav, world) * boidsWeight;
         const Vec2 blended = limitSpeed(preferred + adjustment, uav.maxSpeed);
 
         SteeringCommand command = collision_.calculate(uav, world, blended);

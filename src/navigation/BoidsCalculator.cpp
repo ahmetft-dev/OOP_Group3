@@ -1,5 +1,6 @@
 #include "navigation/BoidsCalculator.h"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -60,9 +61,18 @@ Vec2 BoidsCalculator::calculateAdjustment(const UAVSnapshot& self, const WorldSn
     const Vec2 avgVelocity = velocitySum * (1.0 / neighbors);
     const Vec2 avgPosition = positionSum * (1.0 / neighbors);
 
+    // Normalizing arbitrarily small errors causes full-strength steering chatter.
+    // Proportional responses vanish smoothly as alignment/cohesion errors vanish.
+    const Vec2 velocityError = avgVelocity - self.velocity;
+    const Vec2 positionError = avgPosition - self.position;
+    const double velocityScale = std::max(1.0, self.maxSpeed * 0.25);
+    const double positionScale = std::max(1.0, config_.perceptionRadius * 0.25);
+
     Vec2 adjustment = separation.normalized() * config_.separationWeight;
-    adjustment += (avgVelocity - self.velocity).normalized() * config_.alignmentWeight;
-    adjustment += (avgPosition - self.position).normalized() * config_.cohesionWeight;
+    adjustment += velocityError * (config_.alignmentWeight /
+                                   std::max(velocityScale, velocityError.length()));
+    adjustment += positionError * (config_.cohesionWeight /
+                                   std::max(positionScale, positionError.length()));
 
     const double length = adjustment.length();
 

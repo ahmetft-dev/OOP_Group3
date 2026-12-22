@@ -482,7 +482,14 @@ void UAV::updateWithSteering(double dt, Vec2 desiredVelocity, bool avoidanceActi
         headingRad;
     const Vec2 direction = headingDirection(nextHeading);
     const double speed = velocity.length();
-    SpeedStep travel = advanceSpeed(speed, requestedSpeed, maxAcceleration, travelTime);
+    // A UAV with a turn-rate limit cannot instantaneously follow a sideways
+    // velocity request. Brake before a sharp maneuver rather than maintaining
+    // full forward speed while its heading catches up.
+    const double headingError = requestedSpeed > 0.0 ?
+        std::abs(headingDifference(headingRad, std::atan2(requested.y, requested.x))) : 0.0;
+    const double turnSpeedFactor = std::max(0.15, std::cos(std::min(headingError, twoPi * 0.25)));
+    const double controlledSpeed = requestedSpeed * turnSpeedFactor;
+    SpeedStep travel = advanceSpeed(speed, controlledSpeed, maxAcceleration, travelTime);
     Vec2 end = start + direction * travel.distance;
     if (!avoidanceActive && reached < plannedPath.size() && requestedSpeed > 0.0) {
         const Vec2 waypoint = plannedPath[reached];
