@@ -110,6 +110,33 @@ bool hasClearSegment(const WorldSnapshot& world, Vec2 start, Vec2 goal) {
     return true;
 }
 
+
+// A circle or V formation is a shared mission, not a way to hold unrelated
+// destination points together. If the final mission destinations cannot fit
+// within the formation footprint, allow Core to pursue each individual route.
+// Otherwise followers can keep a completed leader's old slot indefinitely,
+// or a promoted follower can try to revisit stale waypoints behind obstacles.
+bool missionGoalsSupportFormation(const WorldSnapshot& world) {
+    if (world.uavs.size() < 2 || world.formation == FormationType::None) {
+        return true;
+    }
+    const double count = static_cast<double>(world.uavs.size());
+    const double pi = std::acos(-1.0);
+    // Matches the current FormationController spacing (V=60, Circle=70).
+    const double maxDiameter = world.formation == FormationType::Circle
+        ? 70.0 / std::sin(pi / count)
+        : 2.0 * 60.0 * std::ceil(count / 2.0) * std::sqrt(2.0);
+    const double margin = 20.0; // Tolerance for nonidentical mission endpoints.
+    for (std::size_t i = 0; i < world.uavs.size(); ++i) {
+        for (std::size_t j = i + 1; j < world.uavs.size(); ++j) {
+            if (world.uavs[i].target.distanceTo(world.uavs[j].target) > maxDiameter + margin) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 }
 
 void NavigationService::configureFromScenario(const Scenario& scenario) {
@@ -194,7 +221,11 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
     std::vector<FormationTarget> formationTargets;
     const UAVSnapshot* leader = nullptr;
 
-    if (world.formation != FormationType::None) {
+    // Only apply a formation in a configured scenario when the mission
+    // destinations can actually fit the chosen formation footprint.
+    const bool useFormation = world.formation != FormationType::None &&
+        (!replanner_ || missionGoalsSupportFormation(world));
+    if (useFormation) {
         for (const auto& uav : world.uavs) {
             if (canReceiveSteering(uav) && !uav.relayAssignedUavId.has_value()) {
                 formationWorld.uavs.push_back(uav);
@@ -259,7 +290,7 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
         }
     }
 
-    if (world.formation == FormationType::None || formationTargets.empty()) {
+    if (!useFormation || formationTargets.empty()) {
         formationHeading_.reset();
         formationLeaderId_ = -1;
         previousFormation_ = FormationType::None;

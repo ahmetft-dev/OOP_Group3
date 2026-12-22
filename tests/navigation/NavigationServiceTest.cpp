@@ -197,6 +197,60 @@ void testCircleFormationStability() {
           "Leader collision avoidance remains enabled for real hazards");
 }
 
+
+void testIndependentMissionsDoNotBecomePermanentFormationSlots() {
+    Scenario scenario;
+    scenario.map = {500.0, 500.0, 10.0};
+    scenario.base.position = {20.0, 20.0};
+    scenario.formation = FormationType::Circle;
+
+    UAVSpec leadSpec;
+    leadSpec.id = 1;
+    leadSpec.type = UAVType::Recon;
+    leadSpec.position = {150.0, 150.0};
+    leadSpec.target = {450.0, 150.0};
+    leadSpec.maxSpeed = 20.0;
+    leadSpec.commRange = 80.0;
+
+    UAVSpec followerSpec;
+    followerSpec.id = 2;
+    followerSpec.type = UAVType::Cargo;
+    followerSpec.position = {80.0, 150.0};
+    followerSpec.target = {50.0, 450.0};
+    followerSpec.maxSpeed = 20.0;
+    followerSpec.commRange = 80.0;
+    scenario.uavs = {leadSpec, followerSpec};
+
+    NavigationService navigation;
+    navigation.configureFromScenario(scenario);
+
+    WorldSnapshot world;
+    world.running = true;
+    world.map = scenario.map;
+    world.formation = FormationType::Circle;
+    auto lead = makeUav(1, UAVType::Recon, leadSpec.position, 20.0, 80.0);
+    lead.flightMode = FlightMode::FollowingRoute;
+    lead.target = leadSpec.target;
+    lead.plannedPath = {lead.target};
+    auto follower = makeUav(2, UAVType::Cargo, followerSpec.position, 20.0, 80.0);
+    follower.flightMode = FlightMode::FollowingRoute;
+    follower.target = followerSpec.target;
+    follower.plannedPath = {follower.target};
+    world.uavs = {lead, follower};
+
+    const auto independent = navigation.computeSteering(world, 0.05);
+    check(findCommand(independent, 1) == nullptr &&
+          findCommand(independent, 2) == nullptr,
+          "Incompatible mission goals preserve individual A* route control");
+
+    // Compatible endpoints must still allow genuine circle formation.
+    world.uavs[1].target = {445.0, 160.0};
+    world.uavs[1].plannedPath = {world.uavs[1].target};
+    const auto compatible = navigation.computeSteering(world, 0.05);
+    check(findCommand(compatible, 2) != nullptr,
+          "Compatible missions still receive circle slot tracking");
+}
+
 int main() {
     try {
         NavigationService navigation;
@@ -388,6 +442,7 @@ int main() {
 
         testFormationLeaderRespectsSlowestMember();
         testCircleFormationStability();
+        testIndependentMissionsDoNotBecomePermanentFormationSlots();
         testVFormationStableHeadingAndCornerSlew();
 
         std::cout << "NavigationService tests passed\n";

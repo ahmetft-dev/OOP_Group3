@@ -113,6 +113,8 @@ SteeringCommand CollisionAvoidance::calculate(const UAVSnapshot& self,
         !std::isfinite(self.velocity.y) || !std::isfinite(preferredVelocity.x) ||
         !std::isfinite(preferredVelocity.y) || !std::isfinite(dt) || dt <= 0.0)
         throw std::invalid_argument("Invalid steering input");
+    // A controlled prediction buffer protects the 20-unit physical limit.
+    const double guardDistance = config_.safeDistance + 2.0;
     preferredVelocity = limitSpeed(preferredVelocity, self.maxSpeed);
     // Static obstacles are handled by the route planner. Collision avoidance
     // must not override Core's waypoint following when no other UAV exists.
@@ -154,7 +156,7 @@ SteeringCommand CollisionAvoidance::calculate(const UAVSnapshot& self,
                      other.turnRate, other.acceleration, actualDt);
                 const double distance = selfMotion.position.distanceTo(others[j].position);
                 result.minDistance = std::min(result.minDistance, distance);
-                const double violation = std::max(0.0, config_.safeDistance - distance);
+                const double violation = std::max(0.0, guardDistance - distance);
                 result.risk += violation * violation * actualDt;
             }
         }
@@ -166,7 +168,7 @@ SteeringCommand CollisionAvoidance::calculate(const UAVSnapshot& self,
 
     // Predict baseline using real turn and acceleration limits, not instantaneous velocity.
     const Evaluation baseline = evaluate(preferredVelocity);
-    if (baseline.risk <= epsilon && baseline.minDistance >= config_.safeDistance) {
+    if (baseline.risk <= epsilon && baseline.minDistance >= guardDistance) {
         // Prediction past the current waypoint may leave the map, but static
         // obstacle avoidance belongs to A*/Core. Never hijack a safe route
         // merely because a straight-line, multi-second forecast is invalid.
@@ -206,7 +208,7 @@ SteeringCommand CollisionAvoidance::calculate(const UAVSnapshot& self,
         // Integrated violation matters even if starting separation is already below 20.
         // Keep progress as a secondary goal and penalize reversals during a short hold.
         double score = -value.risk * 20.0 + value.progress * 0.12 +
-                       std::min(value.minDistance, config_.safeDistance) * 0.1;
+                       std::min(value.minDistance, guardDistance) * 0.1;
         if (heldSide != 0 && option.side == heldSide) score += 2.0;
         if (heldSide != 0 && option.side == -heldSide && heldTime > 0.0) score -= 8.0;
         if (!found || score > bestScore) {
