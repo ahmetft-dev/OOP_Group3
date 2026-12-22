@@ -1,0 +1,97 @@
+{
+  "version": 1,
+  "map": {
+    "width": 1000.0,
+    "height": 800.0,
+    "cell_size": 20.0
+  },
+  "base": {
+    "position": { "x": 110.0, "y": 400.0 },
+    "comm_range": 260.0
+  },
+  "uavs": [
+    {
+      "id": 1,
+      "type": "Recon",
+      "position": { "x": 780.0, "y": 180.0 },
+      "max_speed": 50.0,
+      "battery_pct": 22.0,
+      "comm_range": 240.0,
+      "target": { "x": 900.0, "y": 120.0 }
+    },
+    {
+      "id": 2,
+      "type": "Cargo",
+      "position": { "x": 820.0, "y": 420.0 },
+      "max_speed": 30.0,
+      "battery_pct": 25.0,
+      "comm_range": 200.0,
+      "payload_weight_kg": 4.0,
+      "target": { "x": 910.0, "y": 420.0 }
+    },
+    {
+      "id": 3,
+      "type": "Recon",
+      "position": { "x": 740.0, "y": 640.0 },
+      "max_speed": 48.0,
+      "battery_pct": 28.0,
+      "comm_range": 240.0,
+      "target": { "x": 880.0, "y": 680.0 }
+    },
+    {
+      "id": 4,
+      "type": "Relay",
+      "position": { "x": 480.0, "y": 400.0 },
+      "max_speed": 42.0,
+      "battery_pct": 88.0,
+      "comm_range": 350.0,
+      "target": { "x": 560.0, "y": 400.0 }
+    },
+    {
+      "id": 5,
+      "type": "Cargo",
+      "position": { "x": 240.0, "y": 260.0 },
+      "max_speed": 32.0,
+      "battery_pct": 92.0,
+      "comm_range": 220.0,
+      "target": { "x": 840.0, "y": 280.0 }
+    }
+  ],
+  "obstacles": [
+    {
+      "id": "obs_1",
+      "shape": "Rectangle",
+      "position": { "x": 410.0, "y": 190.0 },
+      "width": 85.0,
+      "height": 110.0,
+      "radius": 0.0
+    },
+    {
+      "id": "obs_2",
+      "shape": "Circle",
+      "position": { "x": 520.0, "y": 570.0 },
+      "width": 0.0,
+      "height": 0.0,
+      "radius": 55.0
+    }
+  ],
+  "radar_zones": [
+    {
+      "id": "rad_1",
+      "center": { "x": 620.0, "y": 320.0 },
+      "radius": 90.0,
+      "cost": 3.2
+    }
+  ],
+  "no_fly_zones": [
+    {
+      "id": "nfz_1",
+      "shape": "Rectangle",
+      "position": { "x": 320.0, "y": 460.0 },
+      "width": 90.0,
+      "height": 110.0,
+      "radius": 0.0
+    }
+  ],
+  "formation": "None"
+}

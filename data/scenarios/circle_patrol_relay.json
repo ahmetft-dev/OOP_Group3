@@ -1,0 +1,133 @@
+{
+  "version": 1,
+  "map": {
+    "width": 1200.0,
+    "height": 800.0,
+    "cell_size": 20.0
+  },
+  "base": {
+    "position": { "x": 100.0, "y": 120.0 },
+    "comm_range": 260.0
+  },
+  "uavs": [
+    {
+      "id": 1,
+      "type": "Recon",
+      "position": { "x": 180.0, "y": 160.0 },
+      "max_speed": 52.0,
+      "battery_pct": 95.0,
+      "comm_range": 250.0,
+      "sensor_duty": 0.8,
+      "patrol_waypoints": [
+        { "x": 420.0, "y": 180.0 },
+        { "x": 960.0, "y": 220.0 },
+        { "x": 980.0, "y": 620.0 }
+      ],
+      "target": { "x": 980.0, "y": 620.0 }
+    },
+    {
+      "id": 2,
+      "type": "Recon",
+      "position": { "x": 220.0, "y": 200.0 },
+      "max_speed": 52.0,
+      "battery_pct": 93.0,
+      "comm_range": 250.0,
+      "sensor_duty": 0.7,
+      "patrol_waypoints": [
+        { "x": 380.0, "y": 580.0 },
+        { "x": 820.0, "y": 640.0 },
+        { "x": 980.0, "y": 620.0 }
+      ],
+      "target": { "x": 980.0, "y": 620.0 }
+    },
+    {
+      "id": 3,
+      "type": "Relay",
+      "position": { "x": 160.0, "y": 240.0 },
+      "max_speed": 42.0,
+      "battery_pct": 98.0,
+      "comm_range": 360.0,
+      "target": { "x": 560.0, "y": 380.0 }
+    },
+    {
+      "id": 4,
+      "type": "Relay",
+      "position": { "x": 200.0, "y": 280.0 },
+      "max_speed": 42.0,
+      "battery_pct": 97.0,
+      "comm_range": 360.0,
+      "target": { "x": 780.0, "y": 500.0 }
+    },
+    {
+      "id": 5,
+      "type": "Cargo",
+      "position": { "x": 140.0, "y": 310.0 },
+      "max_speed": 30.0,
+      "battery_pct": 96.0,
+      "comm_range": 220.0,
+      "payload_weight_kg": 5.0,
+      "target": { "x": 1040.0, "y": 580.0 }
+    },
+    {
+      "id": 6,
+      "type": "Cargo",
+      "position": { "x": 180.0, "y": 350.0 },
+      "max_speed": 30.0,
+      "battery_pct": 95.0,
+      "comm_range": 220.0,
+      "payload_weight_kg": 4.5,
+      "target": { "x": 1040.0, "y": 650.0 }
+    }
+  ],
+  "obstacles": [
+    {
+      "id": "obs_1",
+      "shape": "Circle",
+      "position": { "x": 520.0, "y": 230.0 },
+      "width": 0.0,
+      "height": 0.0,
+      "radius": 55.0
+    },
+    {
+      "id": "obs_2",
+      "shape": "Rectangle",
+      "position": { "x": 640.0, "y": 340.0 },
+      "width": 110.0,
+      "height": 90.0,
+      "radius": 0.0
+    }
+  ],
+  "radar_zones": [
+    {
+      "id": "rad_1",
+      "center": { "x": 840.0, "y": 280.0 },
+      "radius": 110.0,
+      "cost": 2.8
+    },
+    {
+      "id": "rad_2",
+      "center": { "x": 480.0, "y": 560.0 },
+      "radius": 95.0,
+      "cost": 2.2
+    }
+  ],
+  "no_fly_zones": [
+    {
+      "id": "nfz_1",
+      "shape": "Rectangle",
+      "position": { "x": 300.0, "y": 340.0 },
+      "width": 120.0,
+      "height": 80.0,
+      "radius": 0.0
+    },
+    {
+      "id": "nfz_2",
+      "shape": "Circle",
+      "position": { "x": 920.0, "y": 440.0 },
+      "width": 0.0,
+      "height": 0.0,
+      "radius": 60.0
+    }
+  ],
+  "formation": "Circle"
+}
