@@ -243,7 +243,7 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
     // A faster leader must not outrun the slowest eligible formation member.
     // Keep collision avoidance authoritative for the leader as well.
     double formationCruiseSpeed = 0.0;
-    if (leader && formationTargets.size() + 1 == formationWorld.uavs.size()) {
+    if (leader && formationTargets.size() == formationWorld.uavs.size()) {
         formationCruiseSpeed = leader->maxSpeed;
         for (const auto& member : formationWorld.uavs) {
             formationCruiseSpeed = std::min(formationCruiseSpeed, member.maxSpeed);
