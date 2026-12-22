@@ -218,6 +218,14 @@ int main() {
 
         navigation.configureFromScenario(scenario);
 
+        // A 15-unit relay hop must not zig-zag through grid centres.
+        // This exercises the routing clear path that previously stalled the relay.
+        const auto shortHop = navigation.planPath({50.0, 60.0}, {65.0, 60.0});
+        check(shortHop.success && shortHop.waypoints.size() == 2 &&
+              shortHop.waypoints.front().distanceTo({50.0, 60.0}) < 1e-9 &&
+              shortHop.waypoints.back().distanceTo({65.0, 60.0}) < 1e-9,
+              "routing clear path uses a direct short hop");
+
         const Vec2 start{20.0, 20.0};
         const Vec2 goal{100.0, 20.0};
 
