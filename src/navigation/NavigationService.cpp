@@ -240,6 +240,16 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
         previousFormation_ = FormationType::None;
     }
 
+    // A faster leader must not outrun the slowest eligible formation member.
+    // Keep collision avoidance authoritative for the leader as well.
+    double formationCruiseSpeed = 0.0;
+    if (leader && formationTargets.size() + 1 == formationWorld.uavs.size()) {
+        formationCruiseSpeed = leader->maxSpeed;
+        for (const auto& member : formationWorld.uavs) {
+            formationCruiseSpeed = std::min(formationCruiseSpeed, member.maxSpeed);
+        }
+    }
+
     for (const auto& uav : world.uavs) {
         if (!canReceiveSteering(uav) || uav.plannedPath.empty()) {
             continue;
@@ -248,6 +258,15 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
         const Vec2 toWaypoint = uav.plannedPath.front() - uav.position;
         Vec2 preferred = toWaypoint.normalized() * uav.maxSpeed;
         bool formationControl = false;
+
+        if (leader && uav.id == leader->id &&
+            formationCruiseSpeed > 0.0 && formationCruiseSpeed < uav.maxSpeed) {
+            // Preserve the route direction; only constrain the leader's cruise pace.
+            preferred = toWaypoint.normalized() * formationCruiseSpeed;
+            const SteeringCommand command = collision_.calculate(uav, world, preferred);
+            commands.push_back(command);
+            continue;
+        }
 
         if (leader && uav.id != leader->id && !uav.relayAssignedUavId.has_value()) {
             const auto target = std::find_if(
