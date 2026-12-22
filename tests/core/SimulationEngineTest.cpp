@@ -389,6 +389,50 @@ void testReturnBudgetUsesRoute() {
           "A small movement with the same map and a clear connection should reuse the return assessment.");
 }
 
+void testReturnCornerMatchesEnergyEstimate() {
+    const Vec2 corner{24.0, 20.0};
+    for (const bool blockedArc : {false, true}) {
+        Scenario scenario = makeScenario();
+        scenario.uavs.resize(1);
+        scenario.base.position = {24.0, 21.0};
+        auto& spec = scenario.uavs.front();
+        spec.batteryPct = 20.0;
+        spec.maxSpeed = 3.0;
+        spec.maxAcceleration = 4.0;
+        spec.maxTurnRateRadPerSec = 1.5;
+        if (blockedArc) {
+            scenario.obstacles.push_back({"inside-corner", ZoneShape::Rectangle,
+                                          {23.5, 20.001}, 0.499, 0.499, 0.0});
+        }
+        SimulationEngine engine(scenario, [corner](const WorldSnapshot&, const UAVSnapshot& request) {
+            check(request.flightMode == FlightMode::ReturningHome, "The battery should order a return");
+            return PathResult{true, {request.position, {23.5, 20.0}, corner, request.target}, {}};
+        });
+        engine.start();
+        auto current = engine.getSnapshot().uavs.front();
+        bool roundedCorner = false;
+        bool stoppedAtCorner = false;
+        for (int tick = 0; tick < 600 && current.flightMode != FlightMode::Completed; ++tick) {
+            engine.step(0.025);
+            current = engine.getSnapshot().uavs.front();
+            if (current.position.y > corner.y + 1e-9 && current.position.x < corner.x - 1e-9) {
+                check(current.speed > 0.0, "The UAV should stay in motion while rounding the return corner");
+                roundedCorner = true;
+            }
+            if (current.position.distanceTo(corner) == 0.0 && current.speed == 0.0) {
+                stoppedAtCorner = true;
+            }
+        }
+        check(roundedCorner != blockedArc && stoppedAtCorner == blockedArc &&
+              current.flightMode == FlightMode::Completed && current.speed == 0.0 &&
+              current.position.distanceTo(scenario.base.position) == 0.0,
+              "Return routes should round clear short corners and stop only where necessary");
+        check(current.returnEnergy && near(current.returnEnergy->reserveWh, 20.0) &&
+              std::abs(current.returnEnergy->requiredWh - (spec.batteryPct - current.batteryPct)) < 1e-8,
+              "The energy estimate should match the flown return even when the arc is blocked");
+    }
+}
+
 void testReturnThresholdCrossedDuringStep() {
     Scenario scenario = makeScenario();
     scenario.uavs.resize(1);
@@ -1195,6 +1239,7 @@ int main() {
     testEmergencyRemainsStopped();
     testLowBatteryReturnDuringMission();
     testReturnBudgetUsesRoute();
+    testReturnCornerMatchesEnergyEstimate();
     testReturnThresholdCrossedDuringStep();
     testReturnArrivesOnLastEnergy();
     testReturnWithoutPlanner();

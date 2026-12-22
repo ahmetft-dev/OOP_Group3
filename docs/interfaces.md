@@ -319,8 +319,8 @@ accepts externally planned routes via `applyPathResult`.
 
 ### Low-battery return
 
-Core estimates the time to fly the validated return route, including turns,
-acceleration and braking at each waypoint. Required Wh is simulated power
+Core estimates the time to fly the validated return route using the same
+obstacle-checked turns, acceleration, and braking as route following. Required Wh is simulated power
 in watts multiplied by route time in seconds and divided by 3600. The
 reserve is 20 percent of battery capacity.
 
@@ -382,15 +382,14 @@ Core applies maximum speed, turn rate and acceleration to path following and
 steering. Heading changes follow the shortest wrapped angle. The acceleration
 limit governs changes in speed along the direction of travel.
 
-Mission route following carries speed through straight intermediate waypoints
-and uses a slower, obstacle-checked arc at corners with room to turn. It can
-stop and turn in place at a blocked corner or reversal. Installing a valid
+Mission and return routes carry speed through straight intermediate waypoints
+and use a slower, obstacle-checked arc at corners with room to turn. The UAV can
+try a tighter arc or stop and turn in place at a blocked corner or reversal. Installing a valid
 replacement mission route preserves current velocity, and a changed heading
 can require controlled braking. Final arrival still stops at the exact goal.
-Return routes use the stop-and-turn model used by the energy estimate.
-A non-avoidance steering command aligned with a waypoint also brakes for
-arrival. If the remaining distance is too short for full braking, arrival
-still stops at the waypoint.
+A non-avoidance steering command aimed at an intermediate waypoint can use
+the same route corner within the requested speed. If the remaining distance
+is too short for full braking at the final waypoint, arrival still stops there.
 
 Core checks each movement segment against the map boundary, obstacles and
 no-fly zones. A rejected segment stops translation. A steering command can

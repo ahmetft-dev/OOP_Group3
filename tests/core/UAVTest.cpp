@@ -266,6 +266,45 @@ void testWaypointTurnsKeepMoving() {
     }
 }
 
+void testWaypointSteeringUsesTighterClearTurn() {
+    UAVSpec spec = exampleSpec();
+    spec.maxAcceleration = 4.0;
+    spec.maxTurnRateRadPerSec = 1.5;
+    const Vec2 corner{10.5, 20.0};
+    const Vec2 goal{10.5, 20.5};
+    constexpr double dt = 0.01;
+    constexpr double speedLimit = 0.6;
+    const auto allowsMovement = [corner](Vec2 from, Vec2 to) {
+        return (near(from.y, corner.y) && near(to.y, corner.y)) ||
+            (near(from.x, corner.x) && near(to.x, corner.x)) ||
+            (from.distanceTo(corner) < 0.07 && to.distanceTo(corner) < 0.07);
+    };
+
+    TestUAV uav(spec);
+    uav.setPlannedPath({corner, corner, goal});
+    auto current = uav.getSnapshot();
+    bool roundedCorner = false;
+    for (int tick = 0; tick < 500 && current.flightMode != FlightMode::Completed; ++tick) {
+        const auto previous = current;
+        const Vec2 towardWaypoint = previous.plannedPath.front() - previous.position;
+        uav.updateWithSteering(dt, towardWaypoint.normalized() * speedLimit, false, allowsMovement);
+        current = uav.getSnapshot();
+        check(current.speed <= speedLimit + 1e-9 &&
+              std::abs(current.speed - previous.speed) <= spec.maxAcceleration * dt + 1e-9,
+              "Waypoint steering should honor its speed cap and the UAV acceleration limit");
+        check(std::abs(std::remainder(current.headingRad - previous.headingRad, 2.0 * pi)) <=
+              spec.maxTurnRateRadPerSec * dt + 1e-9, "Waypoint steering should honor the turn-rate limit");
+        if (current.position.y > corner.y + 1e-9 && current.position.x < corner.x - 1e-9) {
+            check(current.speed > 0.0 && current.position.distanceTo(corner) < 0.07,
+                  "Repeated commands should keep the UAV moving along the smaller clear arc");
+            roundedCorner = true;
+        }
+    }
+    check(roundedCorner && current.flightMode == FlightMode::Completed && current.speed == 0.0 &&
+          current.position.distanceTo(goal) == 0.0,
+          "Short steered turns should keep moving and stop at the exact final waypoint");
+}
+
 void testReplacingRoutePreservesSpeed() {
     TestUAV uav(exampleSpec());
     uav.setPlannedPath({{40.0, 20.0}});
@@ -322,6 +361,7 @@ int main() {
     testAccelerationAndWaypointArrival();
     testPathAndInvalidInput();
     testWaypointTurnsKeepMoving();
+    testWaypointSteeringUsesTighterClearTurn();
     testReplacingRoutePreservesSpeed();
     testFlightBehaviorMotionRequests();
 }

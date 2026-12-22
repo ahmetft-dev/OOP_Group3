@@ -68,7 +68,8 @@ private:
     void checkReturnAfterMovement(RuntimeUav& aircraft);
     void planPendingPaths();
     PreparedPath preparePath(const UAVSnapshot& request, const PathResult& result, bool returningHome) const;
-    static void installPath(RuntimeUav& aircraft, PreparedPath path);
+    void installPath(RuntimeUav& aircraft, PreparedPath path);
+    std::optional<ReturnEnergyEstimate> estimateReturnEnergy(const UAV& uav, const std::vector<Vec2>& waypoints) const;
     bool canReuseReturnPlan(const ReturnPlan& plan, const UAV& uav) const;
     void invalidatePlannedPaths() noexcept;
     bool allowsMovement(Vec2 from, Vec2 to) const;
