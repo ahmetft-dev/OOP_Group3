@@ -216,7 +216,8 @@ PathResult planPath(Vec2 start, Vec2 goal);
 void onMapChanged(const MapChange& change);
 
 std::vector<SteeringCommand> computeSteering(
-    const WorldSnapshot& world
+    const WorldSnapshot& world,
+    double dt = 0.05
 );
 
 std::vector<CommStatusUpdate> analyzeConnections(
@@ -392,11 +393,17 @@ the same route corner within the requested speed. If the remaining distance
 is too short for full braking at the final waypoint, arrival still stops there.
 
 Core checks each movement segment against the map boundary, obstacles and
-no-fly zones. A rejected segment stops translation. A steering command can
-still turn the UAV in place.
+no-fly zones. Steering accounts for the room needed to brake along the
+proposed heading. A rejected segment stops translation while allowing the
+UAV to turn in place. If a planned route remains blocked for at least half
+a second, Core requests a replacement when a planner is available. If this
+recovery request fails, Core retains the original mission route and continues
+to check each segment.
+`UAVSnapshot.routeIssue` describes a rejected movement or unsuccessful
+route request. It is separate from the reason for an Emergency.
 
-Steering calculations should use a consistent world
-snapshot for all UAVs in a simulation step.
+Compute steering from a consistent world snapshot and pass the same time
+step to Navigation and Core.
 
 ## 13. Communication Contract
 
@@ -427,8 +434,16 @@ void SimulationEngine::applyRelayAssignments(
 );
 ```
 
-An active assignment temporarily changes the Relay's target. Its next
-snapshot contains `relayAssignedUavId`. Cancellation restores the mission
+An active assignment temporarily changes the Relay's target. With an
+installed path planner, Core checks the replacement route before accepting
+the assignment and stages it until the next simulation step, after that
+step's steering has been calculated. A map revision discards the staged
+route and triggers a new route check. Velocity carries over if it already
+follows the first leg and has room to brake along it. Otherwise the Relay
+starts the replacement route from rest.
+An unreachable replacement leaves the current mission and velocity in place
+and reports the reason in `routeIssue`. The snapshot contains
+`relayAssignedUavId` for accepted assignments. Cancellation restores the mission
 target saved before the first assignment. A manual target replaces an active
 assignment. Low-battery return takes priority and clears the assignment.
 The engine rejects invalid batches before changing any Relay. Applying an

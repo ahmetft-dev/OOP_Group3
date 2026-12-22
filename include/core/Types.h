@@ -160,6 +160,7 @@ struct UAVSnapshot {
     std::optional<std::string> emergencyReason;
     std::optional<CargoDelivery> cargo;
     std::optional<ReconStatus> recon;
+    std::optional<std::string> routeIssue;
 };
 
 // ==================== WORLD SNAPSHOT ====================

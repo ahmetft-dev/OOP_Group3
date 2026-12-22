@@ -710,19 +710,24 @@ void testRelayAssignments() {
     engine.setTarget(63, {110.0, 60.0});
     engine.start();
     engine.step(0.05);
-    check(relayRequests.size() == 1 && engine.getSnapshot().uavs[2].speed > 0.0,
+    const auto before = engine.getSnapshot().uavs[2];
+    check(relayRequests.size() == 1 && before.speed > 0.0,
           "The Relay should start by following its mission route.");
 
     engine.applyRelayAssignments({{63, 21, Vec2{80.0, 60.0}}});
     const WorldSnapshot assigned = engine.getSnapshot();
     check(assigned.uavs[2].relayAssignedUavId == 21 && assigned.uavs[2].target.x == 80.0 &&
-          assigned.uavs[2].plannedPath.empty() && assigned.uavs[2].speed == 0.0,
-          "Assigning a Relay should publish the served UAV and invalidate the old route.");
+          assigned.uavs[2].plannedPath.empty() &&
+          near(assigned.uavs[2].speed, before.speed),
+          "An aligned Relay should preserve its speed while steering waits for the new route.");
     check(assigned.uavs[0].target.x == 140.0 && assigned.uavs[0].commStatus == CommStatus::Disconnected &&
           assigned.mapRevision == 0, "The assignment should not change the client UAV or the map.");
     engine.step(0.05);
-    check(relayRequests.size() == 2 && relayRequests.back().x == 80.0,
-          "The next step should request a route to the assigned target.");
+    const auto steered = engine.getSnapshot().uavs[2];
+    check(relayRequests.size() == 2 && relayRequests.back().x == 80.0 &&
+          !steered.plannedPath.empty() && steered.plannedPath.back().x == 80.0 &&
+          steered.position.x > before.position.x,
+          "The next step should use the route validated at assignment time.");
 
     engine.applyRelayAssignments({{63, 21, Vec2{80.0, 60.0}}});
     engine.step(0.05);
@@ -736,7 +741,7 @@ void testRelayAssignments() {
     check(!cancelled.relayAssignedUavId && cancelled.target.x == 110.0,
           "Cancellation should restore the original mission target after reassignment.");
     engine.step(0.05);
-    check(relayRequests.size() == 3 && relayRequests.back().x == 110.0,
+    check(relayRequests.size() == 4 && relayRequests.back().x == 110.0,
           "The restored mission target should receive a new route.");
 
     engine.applyRelayAssignments({{63, 21, Vec2{80.0, 60.0}}});
@@ -750,6 +755,86 @@ void testRelayAssignments() {
     engine.reset();
     const UAVSnapshot reset = engine.getSnapshot().uavs[2];
     check(!reset.relayAssignedUavId && reset.target.x == 140.0, "Reset should restore the scenario mission.");
+}
+
+void testRelayReorientsBeforeTakingReplacementRoute() {
+    for (const bool sameHeading : {false, true}) {
+        SimulationEngine engine(makeScenario(), [](const WorldSnapshot&, const UAVSnapshot& request) {
+            return PathResult{true, {request.position, request.target}, {}};
+        });
+        engine.setTarget(63, {110.0, 60.0});
+        engine.start();
+        engine.step(0.2);
+        const auto moving = engine.getSnapshot().uavs[2];
+        check(moving.speed > 0.0, "The Relay should be moving before it receives a replacement route.");
+        const Vec2 target = sameHeading ? moving.position + Vec2{0.01, 0.0} : Vec2{35.0, 60.0};
+        engine.applyRelayAssignments({{63, 21, target}});
+        const auto awaiting = engine.getSnapshot().uavs[2];
+        check(awaiting.plannedPath.empty() && awaiting.speed == 0.0 &&
+              awaiting.position.distanceTo(moving.position) == 0.0,
+              "A sharp turn or insufficient braking room requires a stopped handoff.");
+
+        engine.step(0.1);
+        const auto current = engine.getSnapshot().uavs[2];
+        if (sameHeading) {
+            check(current.flightMode == FlightMode::Completed && current.position.distanceTo(target) == 0.0,
+                  "A short replacement route should reach the target without overshooting.");
+        } else {
+            check(current.position.distanceTo(moving.position) == 0.0 && current.speed == 0.0 &&
+                  current.headingRad != moving.headingRad,
+                  "The Relay should turn toward the replacement route before translating.");
+        }
+    }
+}
+
+void testMapChangeInvalidatesStagedRelayPath() {
+    Scenario scenario = makeScenario();
+    int assignmentsPlanned = 0;
+    const Vec2 target{90.0, 60.0};
+    SimulationEngine engine(scenario, [&](const WorldSnapshot& world, const UAVSnapshot& request) {
+        if (request.id == 63 && request.target.distanceTo(target) == 0.0) {
+            ++assignmentsPlanned;
+            if (world.mapRevision != 0) {
+                return PathResult{true, {request.position, {45.0, 45.0}, {70.0, 45.0}, target}, {}};
+            }
+        }
+        return PathResult{true, {request.position, request.target}, {}};
+    });
+    engine.applyRelayAssignments({{63, 21, target}});
+    check(assignmentsPlanned == 1 && engine.getSnapshot().uavs[2].plannedPath.empty(),
+          "The original relay path should be validated and staged.");
+    engine.addObstacle({"late-relay-obstacle", ZoneShape::Rectangle, {50.0, 58.0}, 10.0, 4.0, 0.0});
+    engine.start();
+    engine.step(0.05);
+    const auto relay = engine.getSnapshot().uavs[2];
+    check(assignmentsPlanned == 2 && !relay.plannedPath.empty() &&
+          relay.plannedPath.front().distanceTo({45.0, 45.0}) == 0.0,
+          "A map change should discard the staged relay path and validate a new route.");
+}
+
+void testUnreachableRelayAssignmentKeepsMission() {
+    SimulationEngine engine(makeScenario(), [](const WorldSnapshot&, const UAVSnapshot& request) {
+        if (request.id == 63 && request.target.x == 80.0) {
+            return PathResult{false, {}, "No relay route"};
+        }
+        return PathResult{true, {request.position, request.target}, {}};
+    });
+    engine.setTarget(63, {120.0, 60.0});
+    engine.start();
+    engine.step(0.05);
+    const auto before = engine.getSnapshot().uavs[2];
+    check(before.speed > 0.0 && !before.plannedPath.empty(), "The Relay should have a running mission.");
+
+    for (const Vec2 target : {Vec2{80.0, 60.0}, Vec2{100.0, 90.0}}) {
+        engine.applyRelayAssignments({{63, 21, target}});
+        const auto rejected = engine.getSnapshot().uavs[2];
+        check(!rejected.relayAssignedUavId && rejected.target.distanceTo(before.target) == 0.0 &&
+              near(rejected.speed, before.speed) && !rejected.plannedPath.empty() && rejected.routeIssue,
+              "Failed and physically blocked relay routes should leave the current mission moving.");
+    }
+    engine.step(0.05);
+    check(engine.getSnapshot().uavs[2].position.x > before.position.x,
+          "The Relay should keep following its original route after rejection.");
 }
 
 void testInvalidRelayAssignments() {
@@ -913,6 +998,64 @@ void testTurnAwayFromBoundary() {
     const UAVSnapshot clear = engine.getSnapshot().uavs[0];
     check(clear.position.x > start.x && clear.speed > 0.0,
           "After turning far enough, the UAV should move away from the boundary.");
+}
+
+void testBrakingBeforeObstacle() {
+    Scenario scenario = makeScenario();
+    scenario.uavs.resize(1);
+    scenario.obstacles.push_back({"braking-wall", ZoneShape::Rectangle, {36.0, 18.0}, 3.0, 4.0, 0.0});
+    SimulationEngine engine(scenario);
+    engine.start();
+    auto previous = engine.getSnapshot().uavs.front();
+    bool slowedBeforeWall = false;
+    constexpr double dt = 0.05;
+    for (int tick = 0; tick < 60; ++tick) {
+        engine.step(dt, {{21, {24.0, 0.0}, false}});
+        const auto current = engine.getSnapshot().uavs.front();
+        check(current.position.x < 36.0, "Braking should never cross a physical obstacle.");
+        check(previous.speed - current.speed <= scenario.uavs.front().maxAcceleration * dt + 1e-8,
+              "A previously visible obstacle should allow braking within the acceleration limit.");
+        if (current.speed > 0.01 && previous.speed - current.speed > 0.01 &&
+            current.position.x > previous.position.x) {
+            slowedBeforeWall = true;
+        }
+        previous = current;
+    }
+    check(slowedBeforeWall && previous.speed < 0.01,
+          "A moving UAV should decelerate before stopping at the obstacle.");
+}
+
+void testRepeatedBlockReportsAndReplans() {
+    Scenario scenario = makeScenario();
+    scenario.uavs.resize(1);
+    scenario.uavs.front().target = {44.0, 20.0};
+    scenario.obstacles.push_back({"blocked-route", ZoneShape::Rectangle, {30.0, 18.0}, 6.0, 4.0, 0.0});
+    int missionRequests = 0;
+    SimulationEngine engine(scenario, [&](const WorldSnapshot&, const UAVSnapshot& request) {
+        if (request.flightMode == FlightMode::ReturningHome || ++missionRequests == 1) {
+            return PathResult{true, {request.position, request.target}, {}};
+        }
+        if (missionRequests == 2) {
+            return PathResult{false, {}, "No replacement route yet"};
+        }
+        return PathResult{true, {request.position, {26.0, 12.0}, {38.0, 12.0}, request.target}, {}};
+    });
+    engine.start();
+    bool reportedBlock = false;
+    bool keptRouteAfterFailedRetry = false;
+    auto current = engine.getSnapshot().uavs.front();
+    for (int tick = 0; tick < 200 && current.flightMode != FlightMode::Completed; ++tick) {
+        engine.step(0.05);
+        current = engine.getSnapshot().uavs.front();
+        reportedBlock |= current.routeIssue == "Movement blocked by a physical obstacle.";
+        if (missionRequests == 2) {
+            keptRouteAfterFailedRetry = !current.plannedPath.empty();
+        }
+    }
+    check(reportedBlock && keptRouteAfterFailedRetry && missionRequests == 3 &&
+          current.flightMode == FlightMode::Completed &&
+          !current.routeIssue && current.position.distanceTo(scenario.uavs.front().target) == 0.0,
+          "A repeatedly rejected move should report its reason and replan around the obstacle.");
 }
 
 void testSteeringValidationAndReturnPriority() {
@@ -1248,12 +1391,17 @@ int main() {
     testInvalidPlannerBatch();
     testCommunicationUpdates();
     testRelayAssignments();
+    testRelayReorientsBeforeTakingReplacementRoute();
+    testMapChangeInvalidatesStagedRelayPath();
+    testUnreachableRelayAssignmentKeepsMission();
     testInvalidRelayAssignments();
     testLowBatteryCancelsRelayAssignment();
     testSteeringCommands();
     testIdleAndCompletedFlightModes();
     testMovementConstraints();
     testTurnAwayFromBoundary();
+    testBrakingBeforeObstacle();
+    testRepeatedBlockReportsAndReplans();
     testSteeringValidationAndReturnPriority();
     testCargoDeliveryAndUnloadedReturnEstimate();
     testCargoPayloadAffectsReturnDecision();

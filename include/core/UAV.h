@@ -34,10 +34,13 @@ public:
     bool hasEnergyForReturn(const ReturnEnergyEstimate& estimate) const noexcept;
     bool hasReturnOrder() const noexcept;
     bool acceptsRoute() const noexcept;
+    bool canCarryVelocityInto(const std::vector<Vec2>& waypoints) const noexcept;
+    bool hasPlannedRoute() const noexcept { return !plannedPath.empty(); }
+    bool wasMovementBlocked() const noexcept { return movementBlocked; }
     FlightMode previewReturnHome(Vec2 base) const noexcept;
 
     void setVelocity(Vec2 newVelocity);
-    void setTarget(Vec2 newTarget);
+    void setTarget(Vec2 newTarget, bool preserveVelocity = false);
     void setPlannedPath(std::vector<Vec2> remainingWaypoints, FlightMode routeMode = FlightMode::FollowingRoute);
     void clearPlannedPath(bool preserveVelocity = false) noexcept;
     void setFlightMode(FlightMode newMode) noexcept;
@@ -78,6 +81,7 @@ private:
         double heading;
         std::size_t waypoint = 0;
         std::optional<RouteCorner> corner;
+        bool blocked = false;
     };
 
     std::optional<RouteTurn> planTurn(Vec2 position, Vec2 waypoint, Vec2 next,
@@ -86,7 +90,7 @@ private:
                         double speedLimit, const MovementCheck& allowsMovement) const;
     void followRoute(double dt, double speedLimit, const MovementCheck& allowsMovement);
     Vec2 limitVelocity(Vec2 desiredVelocity) const;
-    void changeMissionTarget(Vec2 newTarget) noexcept;
+    void changeMissionTarget(Vec2 newTarget, bool preserveVelocity = false) noexcept;
     void discardPath(bool preserveVelocity = false) noexcept;
     void completePath(double dt, double arrivalTime);
     double energyRateWhPerSecond() const noexcept;
@@ -108,6 +112,7 @@ private:
     std::vector<Vec2> plannedPath;
     std::size_t nextWaypoint = 0;
     std::optional<RouteCorner> routeCorner;
+    bool movementBlocked = false;
 };
 
 #endif
