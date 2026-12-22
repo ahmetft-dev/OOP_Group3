@@ -19,13 +19,20 @@ void TacticalMapView::setInteractionMode(InteractionMode mode) {
     }
 }
 
-void TacticalMapView::wheelEvent(QWheelEvent* event) {
-    constexpr double scaleFactor = 1.15;
-    if (event->angleDelta().y() > 0) scale(scaleFactor, scaleFactor);
-    else scale(1.0 / scaleFactor, 1.0 / scaleFactor);
-}
-
 void TacticalMapView::mouseMoveEvent(QMouseEvent* event) {
     emit mouseWorldPositionChanged(mapToScene(event->pos()));
     QGraphicsView::mouseMoveEvent(event);
+}
+
+void TacticalMapView::wheelEvent(QWheelEvent* event) {
+    constexpr double step = 1.15;
+    const double factor = (event->angleDelta().y() > 0) ? step : (1.0 / step);
+    const double targetZoom = zoomFactor_ * factor;
+    if (targetZoom < kMinZoom || targetZoom > kMaxZoom) {
+        event->accept();
+        return;
+    }
+    zoomFactor_ = targetZoom;
+    scale(factor, factor);
+    event->accept();
 }

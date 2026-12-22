@@ -109,13 +109,15 @@ void appendZones(GuiWorldSnapshot& gw,
         ZoneSnapshot z;
         z.id = zoneId++;
         z.type = ZoneType::NoFly;
-        if (nfz.shape == ZoneShape::Circle) {
+        if (nfz.shape == ZoneShape::Rectangle) {
+            z.shape = ZoneShapeType::Rectangle;
+            z.rect = QRectF(nfz.position.x, nfz.position.y, nfz.width, nfz.height);
+            z.center = z.rect.center();
+            z.radius = 0.0;
+        } else {
+            z.shape = ZoneShapeType::Circle;
             z.center = QPointF(nfz.position.x, nfz.position.y);
             z.radius = nfz.radius;
-        } else {
-            z.center = QPointF(nfz.position.x + nfz.width * 0.5,
-                               nfz.position.y + nfz.height * 0.5);
-            z.radius = std::max(nfz.width, nfz.height) * 0.5;
         }
         gw.zones.push_back(z);
     }
@@ -270,7 +272,7 @@ void CoreEngineAdapter::step(double dt) {
         const auto relays = navigation_.assignRelayTargets(engine_->getSnapshot());
         engine_->applyRelayAssignments(relays);
 
-        const auto steering = navigation_.computeSteering(engine_->getSnapshot());
+        const auto steering = navigation_.computeSteering(engine_->getSnapshot(), dt);
         engine_->step(dt, steering);
 
         const auto after = engine_->getSnapshot();

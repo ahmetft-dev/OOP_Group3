@@ -131,6 +131,7 @@ void MainWindow::setupUi() {
         const int uavId = telemetryModel_->uavIdAtRow(idx.row());
         if (uavId >= 0) {
             selectedUavId_ = uavId;
+            if (mapScene_) mapScene_->setSelectedUavId(uavId);
             if (chartDashboard_) chartDashboard_->selectUav(uavId);
             refreshSnapshot();
         }
@@ -165,7 +166,9 @@ void MainWindow::setupUi() {
     connect(controlPanel_, &ControlPanelDock::modeChanged, this, [this](InteractionMode m) {
         mapScene_->setInteractionMode(m);
         mapView_->setInteractionMode(m);
-    });
+        controlPanel_->setActiveMode(m);
+    statusBar()->showMessage(QString("Etkileşim modu değiştirildi."), 2000);
+});
     connect(controlPanel_, &ControlPanelDock::zoneRadiusChanged, mapScene_, &TacticalMapScene::setDefaultZoneRadius);
     connect(controlPanel_, &ControlPanelDock::formationChanged, this, [this](const QString& f) {
         if (engine_) engine_->setFormation(f);
@@ -185,13 +188,41 @@ void MainWindow::setupUi() {
         refreshSnapshot();
     });
     connect(mapScene_, &TacticalMapScene::waypointRequested, this, [this](int id, const QPointF& pt) {
-        if (engine_) { engine_->setTarget(id, pt); refreshSnapshot(); }
+        if (!engine_) return;
+        try {
+            engine_->setTarget(id, pt);
+            refreshSnapshot();
+        } catch (const std::exception& ex) {
+            QMessageBox::warning(this, "Hedef Hatası", QString::fromUtf8(ex.what()));
+        }
     });
     connect(mapScene_, &TacticalMapScene::addRadarRequested, this, [this](const QPointF& c, double r) {
-        if (engine_) { engine_->addThreat({0, ZoneType::Radar, c, r}); refreshSnapshot(); }
+        if (!engine_) return;
+        try {
+            ZoneSnapshot z;
+            z.type = ZoneType::Radar;
+            z.shape = ZoneShapeType::Circle;
+            z.center = c;
+            z.radius = r;
+            engine_->addThreat(z);
+            refreshSnapshot();
+        } catch (const std::exception& ex) {
+            QMessageBox::warning(this, "Radar Ekleme Hatası", QString::fromUtf8(ex.what()));
+        }
     });
     connect(mapScene_, &TacticalMapScene::addNoFlyRequested, this, [this](const QPointF& c, double r) {
-        if (engine_) { engine_->addNoFlyZone({0, ZoneType::NoFly, c, r}); refreshSnapshot(); }
+        if (!engine_) return;
+        try {
+            ZoneSnapshot z;
+            z.type = ZoneType::NoFly;
+            z.shape = ZoneShapeType::Circle;
+            z.center = c;
+            z.radius = r;
+            engine_->addNoFlyZone(z);
+            refreshSnapshot();
+        } catch (const std::exception& ex) {
+            QMessageBox::warning(this, "No-Fly Ekleme Hatası", QString::fromUtf8(ex.what()));
+        }
     });
     connect(mapScene_, &TacticalMapScene::statusMessage, statusBar(), [this](const QString& m) {
         statusBar()->showMessage(m, 3000);
@@ -268,6 +299,29 @@ void MainWindow::syncReplaySlider() {
 
 void MainWindow::refreshSnapshot() {
     if (!engine_) return;
+    if (engine_->isInReplayMode()) {
+        const auto replaySnap = engine_->currentReplaySnapshot();
+        if (replaySnap.has_value()) {
+            renderSnapshot(*replaySnap);
+#ifdef AEROGRID_HAS_TELEMETRY_QT
+            if (auto* adapter = dynamic_cast<CoreEngineAdapter*>(engine_)) {
+                const auto frame = adapter->currentReplayFrame();
+                if (frame.has_value()) {
+                    if (telemetryModel_) telemetryModel_->updateFromFrame(*frame);
+                    if (chartDashboard_) chartDashboard_->updateFromFrame(*frame);
+                }
+            }
+#endif
+        }
+        syncReplaySlider();
+        if (controlPanel_) {
+            if (auto* adapter = dynamic_cast<CoreEngineAdapter*>(engine_)) {
+                controlPanel_->setFormationSelection(adapter->currentFormation());
+            }
+        }
+        return;
+    }
+
     const GuiWorldSnapshot s = engine_->getSnapshot();
     renderSnapshot(s);
 

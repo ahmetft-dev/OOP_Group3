@@ -21,6 +21,7 @@ ControlPanelDock::ControlPanelDock(QWidget* parent) : QWidget(parent) {
     auto* gridCb = new QCheckBox("Arka Plan Izgarası", layerGroup);
 
     auto* modeLayout = new QVBoxLayout(modeBox);
+    activeModeLabel_ = new QLabel("Aktif Mod: Select", modeBox);
     auto* btnSelect = new QPushButton("Seç (Select)", this);
     auto* btnPan = new QPushButton("Kaydır (Pan)", this);
     auto* btnWaypoint = new QPushButton("Hedef Ata (Waypoint)", this);
@@ -34,6 +35,7 @@ ControlPanelDock::ControlPanelDock(QWidget* parent) : QWidget(parent) {
     modeLayout->addWidget(btnWaypoint);
     modeLayout->addWidget(btnRadar);
     modeLayout->addWidget(btnNoFly);
+    modeLayout->addWidget(activeModeLabel_);
 
     baseRangeCb->setChecked(true);
     relayRangeCb->setChecked(true);
@@ -116,3 +118,17 @@ void ControlPanelDock::setFormationSelection(const QString& formation) {
     QSignalBlocker blocker(formationCombo_);
     formationCombo_->setCurrentIndex(idx);
 }
+
+void ControlPanelDock::setActiveMode(InteractionMode mode) {
+    if (!activeModeLabel_) return;
+    const char* name = "Select";
+    switch (mode) {
+        case InteractionMode::Select:      name = "Select"; break;
+        case InteractionMode::Pan:         name = "Pan"; break;
+        case InteractionMode::SetWaypoint: name = "Waypoint"; break;
+        case InteractionMode::AddRadar:    name = "Radar Ekle"; break;
+        case InteractionMode::AddNoFly:    name = "No-Fly Ekle"; break;
+    }
+    activeModeLabel_->setText(QString("Aktif Mod: %1").arg(name));
+}
+

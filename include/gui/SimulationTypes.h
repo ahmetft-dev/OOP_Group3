@@ -5,11 +5,22 @@
 #include <QVector>
 #include <cmath>
 
+enum class ZoneShapeType { Circle, Rectangle };
 enum class GuiUAVType { Recon, Cargo, Relay };
 enum class GuiFlightMode { Moving, Evading, ReturningHome, Emergency };
 enum class GuiCommStatus { Connected, Relayed, Disconnected };
 enum class ZoneType { Radar, NoFly };
 enum class InteractionMode { Select, SetWaypoint, AddRadar, AddNoFly, Pan };
+
+
+struct ZoneSnapshot {
+    int id = 0;
+    ZoneType type = ZoneType::Radar;
+    ZoneShapeType shape = ZoneShapeType::Circle;
+    QPointF center;
+    double radius = 50.0;
+    QRectF rect;
+};
 
 struct GuiUAVSnapshot {
     int id = 0;
@@ -23,14 +34,6 @@ struct GuiUAVSnapshot {
     GuiCommStatus comm = GuiCommStatus::Connected;
     double commRange = 0.0;
     QVector<QPointF> plannedPath;
-};
-
-
-struct ZoneSnapshot {
-    int id = 0;
-    ZoneType type = ZoneType::Radar;
-    QPointF center;
-    double radius = 50.0;
 };
 
 struct ObstacleSnapshot {
@@ -95,8 +98,8 @@ public:
         
 
         world_.obstacles.push_back({1, QRectF(320, 220, 80, 50)});
-        world_.zones.push_back({1, ZoneType::Radar, QPointF(550, 200), 90.0});
-        world_.zones.push_back({2, ZoneType::NoFly, QPointF(220, 420), 70.0});
+        world_.zones.push_back(ZoneSnapshot{1, ZoneType::Radar, ZoneShapeType::Circle, QPointF(550, 200), 90.0, QRectF()});
+        world_.zones.push_back(ZoneSnapshot{2, ZoneType::NoFly, ZoneShapeType::Circle, QPointF(220, 420), 70.0, QRectF()});
 
         const GuiUAVType types[6] = {
             GuiUAVType::Recon, GuiUAVType::Recon,
