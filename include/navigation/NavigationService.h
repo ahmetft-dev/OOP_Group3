@@ -28,6 +28,7 @@ private:
 
     BoidsCalculator boids_;
     CollisionAvoidance collision_;
+    WorldSnapshot routingWorld_;
     FormationController formation_{60.0};
     FormationController circleFormation_{70.0};
 
