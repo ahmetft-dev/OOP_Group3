@@ -305,6 +305,32 @@ void testWaypointSteeringUsesTighterClearTurn() {
           "Short steered turns should keep moving and stop at the exact final waypoint");
 }
 
+void testSharpSteeringReducesSpeed() {
+    UAVSpec spec = exampleSpec();
+    spec.maxAcceleration = 4.0;
+    spec.maxTurnRateRadPerSec = 1.0;
+    const auto clearSegment = [](Vec2, Vec2) { return true; };
+
+    TestUAV uav(spec);
+    uav.setPlannedPath({{90.0, 20.0}});
+    uav.setVelocity({10.0, 0.0});
+    const auto before = uav.getSnapshot();
+    uav.updateWithSteering(0.1, {0.0, 10.0}, true, clearSegment);
+    const auto after = uav.getSnapshot();
+    check(after.speed < before.speed && after.speed > 0.0 &&
+          before.speed - after.speed <= spec.maxAcceleration * 0.1 + 1e-9,
+          "Sharp avoidance steering decelerates smoothly");
+    check(std::abs(after.headingRad - before.headingRad) <= spec.maxTurnRateRadPerSec * 0.1 + 1e-9,
+          "Sharp avoidance steering continues respecting turn-rate constraints");
+
+    TestUAV straight(spec);
+    straight.setPlannedPath({{90.0, 20.0}});
+    straight.setVelocity({10.0, 0.0});
+    straight.updateWithSteering(0.1, {10.0, 0.0}, true, clearSegment);
+    check(near(straight.getSnapshot().speed, 10.0),
+          "Straight steering does not unnecessarily reduce speed");
+}
+
 void testReplacingRoutePreservesSpeed() {
     TestUAV uav(exampleSpec());
     uav.setPlannedPath({{40.0, 20.0}});
@@ -362,6 +388,7 @@ int main() {
     testPathAndInvalidInput();
     testWaypointTurnsKeepMoving();
     testWaypointSteeringUsesTighterClearTurn();
+    testSharpSteeringReducesSpeed();
     testReplacingRoutePreservesSpeed();
     testFlightBehaviorMotionRequests();
 }

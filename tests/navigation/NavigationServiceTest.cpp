@@ -42,6 +42,64 @@ CommStatus findStatus(const std::vector<CommStatusUpdate>& updates, int id) {
     throw std::runtime_error("Communication update not found");
 }
 
+void testVFormationStableHeadingAndCornerSlew() {
+    NavigationService navigation;
+    WorldSnapshot world;
+    world.running = true;
+    world.formation = FormationType::V;
+    world.map = {2000.0, 2000.0, 10.0};
+
+    auto leader = makeUav(1, UAVType::Recon, {600.0, 600.0}, 20.0, 80.0);
+    leader.flightMode = FlightMode::FollowingRoute;
+    leader.velocity = {12.0, 0.0};
+    leader.headingRad = 1.3; // Deliberately off-route, e.g. after avoidance.
+    leader.target = {1200.0, 600.0};
+    leader.plannedPath = {leader.target};
+    world.uavs.push_back(leader);
+
+    for (int id = 2; id <= 5; ++id) {
+        const double rank = static_cast<double>(id / 2);
+        const double side = id % 2 == 0 ? 1.0 : -1.0;
+        auto follower = makeUav(id, UAVType::Cargo,
+            {600.0 - 60.0 * rank, 600.0 + 60.0 * rank * side}, 20.0, 80.0);
+        follower.flightMode = FlightMode::FollowingRoute;
+        follower.velocity = {12.0, 0.0};
+        follower.target = {1200.0, follower.position.y};
+        follower.plannedPath = {follower.target};
+        world.uavs.push_back(follower);
+    }
+
+    const auto baseline = navigation.computeSteering(world, 0.05);
+    const SteeringCommand* stable = findCommand(baseline, 2);
+    check(stable != nullptr && stable->desiredVelocity.distanceTo({12.0, 0.0}) < 1e-8,
+          "V formation uses 60-unit slot spacing with no Boids drift");
+
+    world.uavs.front().headingRad = -1.1;
+    const auto disturbed = navigation.computeSteering(world, 0.05);
+    const SteeringCommand* unchanged = findCommand(disturbed, 2);
+    check(unchanged != nullptr && unchanged->desiredVelocity.distanceTo(stable->desiredVelocity) < 1e-8,
+          "Transient leader heading does not rotate V formation");
+
+    world.uavs.front().plannedPath = {{600.0, 1000.0}};
+    world.uavs.front().target = {600.0, 1000.0};
+    const auto enteringCorner = navigation.computeSteering(world, 0.05);
+    const SteeringCommand* corner = findCommand(enteringCorner, 2);
+    check(corner != nullptr &&
+          corner->desiredVelocity.distanceTo(stable->desiredVelocity) > 0.01 &&
+          corner->desiredVelocity.distanceTo(stable->desiredVelocity) < 4.0,
+          "V formation target rotates gradually, not 90 degrees in one frame");
+
+    // Switching off a formation discards the old axis before a later activation.
+    world.formation = FormationType::None;
+    navigation.computeSteering(world, 0.05);
+    world.formation = FormationType::V;
+    const auto reactivated = navigation.computeSteering(world, 0.05);
+    const SteeringCommand* switched = findCommand(reactivated, 2);
+    check(switched != nullptr &&
+          switched->desiredVelocity.distanceTo(stable->desiredVelocity) > 4.0,
+          "Reactivated formation begins with its current route, not stale orientation");
+}
+
 void testCircleFormationStability() {
     NavigationService navigation;
 
@@ -294,6 +352,7 @@ int main() {
         check(navigation.computeSteering(formation).empty(), "Paused simulation has no steering");
 
         testCircleFormationStability();
+        testVFormationStableHeadingAndCornerSlew();
 
         std::cout << "NavigationService tests passed\n";
         return 0;

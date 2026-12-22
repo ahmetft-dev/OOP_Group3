@@ -62,6 +62,22 @@ int main() {
 
         check(cohesion.calculateAdjustment(self, world).x > 0.0, "Cohesion moves toward group");
 
+        // Tiny differences must not create full-strength normalization chatter.
+        neighbor.position = {90.0, 50.0};
+        neighbor.velocity = {0.0, 1e-6};
+        world.uavs[1] = neighbor;
+        check(alignment.calculateAdjustment(self, world).length() < 0.001,
+              "Very small velocity differences produce proportional adjustments");
+
+        config.cohesionWeight = 1.0;
+        config.alignmentWeight = 0.0;
+        config.separationWeight = 0.0;
+        BoidsCalculator smoothCohesion(config);
+        neighbor.position = {50.000001, 50.0};
+        world.uavs[1] = neighbor;
+        check(smoothCohesion.calculateAdjustment(self, world).length() < 0.001,
+              "Very small position differences produce proportional adjustments");
+
         neighbor.position = {200, 50};
         world.uavs[1] = neighbor;
 

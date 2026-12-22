@@ -88,7 +88,7 @@ void NavigationRuntime::step(double dt) {
     const auto assignments = navigation_.assignRelayTargets(engine_.getSnapshot());
     engine_.applyRelayAssignments(assignments);
 
-    const auto steering = navigation_.computeSteering(engine_.getSnapshot());
+    const auto steering = navigation_.computeSteering(engine_.getSnapshot(), dt);
     engine_.step(dt, steering);
 
     const WorldSnapshot after = engine_.getSnapshot();
