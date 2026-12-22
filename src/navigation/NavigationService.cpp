@@ -115,9 +115,19 @@ bool hasClearSegment(const WorldSnapshot& world, Vec2 start, Vec2 goal) {
 void NavigationService::configureFromScenario(const Scenario& scenario) {
     auto next = std::make_unique<DynamicReplanner>(scenario);
     replanner_ = std::move(next);
+    // Keep the current collision-free routing map in sync with the A* planner.
+    routingWorld_ = {};
+    routingWorld_.map = scenario.map;
+    routingWorld_.obstacles = scenario.obstacles;
+    routingWorld_.noFlyZones = scenario.noFlyZones;
     formationHeading_.reset();
     formationLeaderId_ = -1;
     previousFormation_ = FormationType::None;
+    collision_.reset();
+    for (const auto& spec : scenario.uavs) {
+        collision_.setMotionLimits(spec.id,
+            {spec.maxTurnRateRadPerSec, spec.maxAcceleration});
+    }
 }
 
 PathResult NavigationService::planPath(Vec2 start, Vec2 goal) {
@@ -126,6 +136,18 @@ PathResult NavigationService::planPath(Vec2 start, Vec2 goal) {
     }
 
     auto result = replanner_->planPath(start, goal);
+    // Short, unobstructed hops should fly directly, not introduce a grid-centre
+    // detour with two sharp turns. This matters for time-critical relay missions.
+    // The A* result is still authoritative for all longer or blocked routes.
+    const double segmentLength = start.distanceTo(goal);
+    if (result.success && segmentLength > 0.0 &&
+        std::isfinite(routingWorld_.map.cellSize) &&
+        routingWorld_.map.cellSize > 0.0 &&
+        segmentLength <= 2.0 * routingWorld_.map.cellSize &&
+        hasClearSegment(routingWorld_, start, goal)) {
+        result.waypoints = {start, goal};
+        return result;
+    }
     auto& waypoints = result.waypoints;
     if (waypoints.size() < 3) {
         return result;
@@ -152,7 +174,10 @@ void NavigationService::onMapChanged(const MapChange& change) {
         throw std::logic_error("NavigationService is not configured");
     }
 
-    replanner_->onMapChanged(change);
+    if (replanner_->onMapChanged(change)) {
+        routingWorld_.obstacles = change.obstacles;
+        routingWorld_.noFlyZones = change.noFlyZones;
+    }
 }
 
 std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnapshot& world, double dt) {
@@ -240,6 +265,16 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
         previousFormation_ = FormationType::None;
     }
 
+    // A faster leader must not outrun the slowest eligible formation member.
+    // Keep collision avoidance authoritative for the leader as well.
+    double formationCruiseSpeed = 0.0;
+    if (leader && formationTargets.size() == formationWorld.uavs.size()) {
+        formationCruiseSpeed = leader->maxSpeed;
+        for (const auto& member : formationWorld.uavs) {
+            formationCruiseSpeed = std::min(formationCruiseSpeed, member.maxSpeed);
+        }
+    }
+
     for (const auto& uav : world.uavs) {
         if (!canReceiveSteering(uav) || uav.plannedPath.empty()) {
             continue;
@@ -248,6 +283,15 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
         const Vec2 toWaypoint = uav.plannedPath.front() - uav.position;
         Vec2 preferred = toWaypoint.normalized() * uav.maxSpeed;
         bool formationControl = false;
+
+        if (leader && uav.id == leader->id &&
+            formationCruiseSpeed > 0.0 && formationCruiseSpeed < uav.maxSpeed) {
+            // Preserve the route direction; only constrain the leader's cruise pace.
+            preferred = toWaypoint.normalized() * formationCruiseSpeed;
+            const SteeringCommand command = collision_.calculate(uav, world, preferred, dt);
+            commands.push_back(command);
+            continue;
+        }
 
         if (leader && uav.id != leader->id && !uav.relayAssignedUavId.has_value()) {
             const auto target = std::find_if(
@@ -266,25 +310,15 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
             }
         }
 
-        const SteeringCommand initial = collision_.calculate(uav, world, preferred);
-
-        if (!formationControl && !initial.avoidanceActive) {
-            continue;
-        }
-
-        // Slot tracking replaces flock cohesion/alignment. Collision avoidance
-        // still applies in both formation and independent flight modes.
+        // Evaluate exactly once per UAV per frame: hysteresis is stateful.
+        // Boids remains secondary to collision avoidance.
         const Vec2 adjustment = formationControl ? Vec2{} :
             boids_.calculateAdjustment(uav, world) * boidsWeight;
         const Vec2 blended = limitSpeed(preferred + adjustment, uav.maxSpeed);
-
-        SteeringCommand command = collision_.calculate(uav, world, blended);
-
-        if (!formationControl && !command.avoidanceActive) {
-            command = initial;
+        const SteeringCommand command = collision_.calculate(uav, world, blended, dt);
+        if (formationControl || command.avoidanceActive) {
+            commands.push_back(command);
         }
-
-        commands.push_back(command);
     }
 
     return commands;

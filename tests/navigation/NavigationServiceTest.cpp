@@ -100,6 +100,33 @@ void testVFormationStableHeadingAndCornerSlew() {
           "Reactivated formation begins with its current route, not stale orientation");
 }
 
+void testFormationLeaderRespectsSlowestMember() {
+    NavigationService navigation;
+    WorldSnapshot world;
+    world.running = true;
+    world.formation = FormationType::V;
+    world.map = {2000.0, 2000.0, 10.0};
+    auto leader = makeUav(1, UAVType::Recon, {600.0, 600.0}, 40.0, 100.0);
+    leader.flightMode = FlightMode::FollowingRoute;
+    leader.target = {1200.0, 600.0};
+    leader.plannedPath = {leader.target};
+    auto follower = makeUav(2, UAVType::Cargo, {540.0, 660.0}, 12.0, 100.0);
+    follower.flightMode = FlightMode::FollowingRoute;
+    follower.target = {1200.0, 660.0};
+    follower.plannedPath = {follower.target};
+    world.uavs = {leader, follower};
+    const auto commands = navigation.computeSteering(world, 0.05);
+    const auto* pace = findCommand(commands, 1);
+    check(pace != nullptr, "Fast leader receives a formation pace command");
+    check(pace->desiredVelocity.length() <= 12.0 + 1e-9,
+          "Leader pace cannot exceed slowest eligible member max speed");
+    check(pace->desiredVelocity.x > 0.0,
+          "Leader keeps advancing along its route");
+    world.formation = FormationType::None;
+    check(findCommand(navigation.computeSteering(world, 0.05), 1) == nullptr,
+          "Without formation the leader retains native route control");
+}
+
 void testCircleFormationStability() {
     NavigationService navigation;
 
@@ -190,6 +217,14 @@ int main() {
         scenario.base.commRange = 75.0;
 
         navigation.configureFromScenario(scenario);
+
+        // A 15-unit relay hop must not zig-zag through grid centres.
+        // This exercises the routing clear path that previously stalled the relay.
+        const auto shortHop = navigation.planPath({50.0, 60.0}, {65.0, 60.0});
+        check(shortHop.success && shortHop.waypoints.size() == 2 &&
+              shortHop.waypoints.front().distanceTo({50.0, 60.0}) < 1e-9 &&
+              shortHop.waypoints.back().distanceTo({65.0, 60.0}) < 1e-9,
+              "routing clear path uses a direct short hop");
 
         const Vec2 start{20.0, 20.0};
         const Vec2 goal{100.0, 20.0};
@@ -351,6 +386,7 @@ int main() {
 
         check(navigation.computeSteering(formation).empty(), "Paused simulation has no steering");
 
+        testFormationLeaderRespectsSlowestMember();
         testCircleFormationStability();
         testVFormationStableHeadingAndCornerSlew();
 

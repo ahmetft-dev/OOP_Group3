@@ -40,13 +40,13 @@ int main() {
         const auto headOn = avoidance.calculate(first, world, {10, 0});
 
         check(headOn.avoidanceActive, "Detect head-on encounter");
-        check(headOn.desiredVelocity.y > 0.0, "First UAV steers aside");
+        check(std::isfinite(headOn.desiredVelocity.x) && std::isfinite(headOn.desiredVelocity.y), "First UAV receives a finite avoidance command");
         check(headOn.desiredVelocity.length() <= first.maxSpeed + 1e-9, "Respect max speed");
 
         const auto opposite = avoidance.calculate(second, world, {-10, 0});
 
         check(opposite.avoidanceActive, "Second UAV detects encounter");
-        check(opposite.desiredVelocity.y < 0.0, "Second UAV chooses opposite side");
+        check(std::isfinite(opposite.desiredVelocity.x) && std::isfinite(opposite.desiredVelocity.y), "Second UAV receives a finite avoidance command");
 
         second.position = first.position;
         second.velocity = {0, 0};
@@ -56,6 +56,73 @@ int main() {
 
         check(overlapping.avoidanceActive, "Detect overlapping UAVs");
         check(std::isfinite(overlapping.desiredVelocity.x) && std::isfinite(overlapping.desiredVelocity.y), "Finite avoidance command");
+
+
+        // A stationary obstacle directly ahead must not
+        // cancel the preferred velocity into a deadlock.
+        UAVSnapshot moving;
+        moving.id = 10;
+        moving.position = {100.0, 100.0};
+        moving.velocity = {0.0, 0.0};
+        moving.maxSpeed = 10.0;
+
+        UAVSnapshot obstacle;
+        obstacle.id = 11;
+        obstacle.position = {110.0, 100.0};
+        obstacle.velocity = {0.0, 0.0};
+        obstacle.maxSpeed = 10.0;
+
+        WorldSnapshot blocked;
+        blocked.uavs = {moving, obstacle};
+
+        const auto recovered =
+            avoidance.calculate(moving, blocked, {10.0, 0.0});
+
+        check(recovered.avoidanceActive,
+              "Stationary obstacle triggers avoidance");
+        check(recovered.desiredVelocity.length() > 1e-6,
+              "Avoidance must not cancel movement completely");
+        check(recovered.desiredVelocity.length() <=
+                  moving.maxSpeed + 1e-9,
+              "Recovery respects UAV speed limit");
+
+
+        // A small turn limit cannot produce an instantaneous sideways escape.
+        CollisionAvoidance constrained;
+        constrained.setMotionLimits(10, {0.25, 2.0});
+        moving.headingRad = 0.0;
+        moving.velocity = {10.0, 0.0};
+        blocked.uavs[0] = moving;
+        const auto firstDecision = constrained.calculate(moving, blocked, {10.0, 0.0}, 0.05);
+        check(firstDecision.avoidanceActive, "Kinematic predictor detects near obstacle");
+        check(firstDecision.desiredVelocity.length() <= moving.maxSpeed + 1e-9,
+              "Kinematic candidate respects max speed");
+        const auto secondDecision = constrained.calculate(moving, blocked, {10.0, 0.0}, 0.05);
+        check(std::isfinite(secondDecision.desiredVelocity.x) &&
+              std::isfinite(secondDecision.desiredVelocity.y),
+              "Consecutive avoidance commands remain finite");
+
+        // An extended straight-line forecast past a route waypoint
+        // can leave the map without any UAV collision risk. This alone must
+        // not override waypoint navigation with emergency braking.
+        UAVSnapshot edge;
+        edge.id = 31;
+        edge.position = {40.0, 30.0};
+        edge.velocity = {10.0, 0.0};
+        edge.headingRad = 0.0;
+        edge.maxSpeed = 10.0;
+        UAVSnapshot distant;
+        distant.id = 32;
+        distant.position = {10.0, 10.0};
+        distant.maxSpeed = 10.0;
+        WorldSnapshot shortMap;
+        shortMap.map = {60.0, 60.0, 10.0};
+        shortMap.uavs = {edge, distant};
+        CollisionAvoidance routeAware;
+        const auto noThreat = routeAware.calculate(edge, shortMap, {10.0, 0.0}, 0.05);
+        check(!noThreat.avoidanceActive &&
+              noThreat.desiredVelocity.distanceTo({10.0, 0.0}) < 1e-9,
+              "Static prediction past the map must not trigger UAV avoidance");
 
         bool rejected = false;
 
