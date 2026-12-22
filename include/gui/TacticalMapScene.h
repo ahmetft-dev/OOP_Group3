@@ -20,6 +20,13 @@ public:
     void setInteractionMode(InteractionMode mode);
     void setSelectedUavId(int uavId);
     void setDefaultZoneRadius(double radius) { defaultZoneRadius_ = radius; }
+    
+    void setShowBaseRange(bool visible);
+    void setShowRelayRanges(bool visible);
+    void setShowPaths(bool visible);
+    void setShowSelectedPathOnly(bool onlySelected);
+    void setShowThreatZones(bool visible);
+    void setShowGrid(bool visible);
 
 signals:
     void uavSelected(int uavId);
@@ -41,12 +48,23 @@ private:
     QHash<int, PathGraphicsItem*> pathItems_;
     QHash<int, ThreatZoneItem*> zoneItems_;
     QHash<int, QGraphicsRectItem*> obstacleItems_;
+    QHash<int, QGraphicsEllipseItem*> relayRangeItems_;
     
     void updateBaseGraphics(const GuiWorldSnapshot& snapshot);
 
     QGraphicsEllipseItem* baseRangeItem_ = nullptr;
     QGraphicsRectItem* baseMarkerItem_ = nullptr;
     QGraphicsSimpleTextItem* baseLabelItem_ = nullptr;
+
+    void updatePathVisibility();
+
+    bool hasBase_ = false;
+    bool showBaseRange_ = true;
+    bool showRelayRanges_ = true;
+    bool showPaths_ = true;
+    bool showSelectedPathOnly_ = false;
+    bool showThreatZones_ = true;
+    bool showGrid_ = true;
 };
 
 #endif

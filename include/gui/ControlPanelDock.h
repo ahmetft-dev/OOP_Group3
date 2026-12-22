@@ -18,6 +18,13 @@ signals:
     void formationChanged(const QString& formation);
     void zoneRadiusChanged(double radius);
 
+    void baseRangeToggled(bool visible);
+    void relayRangesToggled(bool visible);
+    void pathsToggled(bool visible);
+    void selectedPathOnlyToggled(bool onlySelected);
+    void threatZonesToggled(bool visible);
+    void gridToggled(bool visible);
+
 private:
     QLabel* uavInfoLabel_ = nullptr;
     QComboBox* formationCombo_ = nullptr;

@@ -17,9 +17,46 @@ void TacticalMapScene::setSelectedUavId(int uavId) {
     for (auto it = uavItems_.begin(); it != uavItems_.end(); ++it) {
         it.value()->setSelected(it.key() == uavId);
     }
+    updatePathVisibility();
+}
+void TacticalMapScene::updatePathVisibility() {
+    for (auto it = pathItems_.begin(); it != pathItems_.end(); ++it) {
+        const bool vis = showPaths_ && (!showSelectedPathOnly_ || it.key() == selectedUavId_);
+        it.value()->setVisible(vis);
+    }
+}
+
+void TacticalMapScene::setShowBaseRange(bool visible) {
+    showBaseRange_ = visible;
+    if (baseRangeItem_) baseRangeItem_->setVisible(hasBase_ && showBaseRange_);
+}
+
+void TacticalMapScene::setShowRelayRanges(bool visible) {
+    showRelayRanges_ = visible;
+    for (auto* item : relayRangeItems_) item->setVisible(showRelayRanges_);
+}
+
+void TacticalMapScene::setShowPaths(bool visible) {
+    showPaths_ = visible;
+    updatePathVisibility();
+}
+
+void TacticalMapScene::setShowSelectedPathOnly(bool onlySelected) {
+    showSelectedPathOnly_ = onlySelected;
+    updatePathVisibility();
+}
+
+void TacticalMapScene::setShowThreatZones(bool visible) {
+    showThreatZones_ = visible;
+    for (auto* item : zoneItems_) item->setVisible(showThreatZones_);
+}
+
+void TacticalMapScene::setShowGrid(bool visible) {
+    showGrid_ = visible;
+    invalidate(sceneRect(), QGraphicsScene::BackgroundLayer);
 }
 void TacticalMapScene::updateBaseGraphics(const GuiWorldSnapshot& snapshot) {
-    const bool hasBase = snapshot.baseCommRange > 0.0;
+    hasBase_ = snapshot.baseCommRange > 0.0;
 
     if (!baseRangeItem_) {
         baseRangeItem_ = addEllipse(QRectF(),
@@ -45,10 +82,11 @@ void TacticalMapScene::updateBaseGraphics(const GuiWorldSnapshot& snapshot) {
         baseLabelItem_->setAcceptedMouseButtons(Qt::NoButton);
     }
 
-    baseRangeItem_->setVisible(hasBase);
-    baseMarkerItem_->setVisible(hasBase);
-    baseLabelItem_->setVisible(hasBase);
-    if (!hasBase) return;
+    baseRangeItem_->setVisible(hasBase_ && showBaseRange_);
+    baseMarkerItem_->setVisible(hasBase_);
+    baseLabelItem_->setVisible(hasBase_);
+if (!hasBase_) return;
+    if (!hasBase_) return;
 
     const QPointF c = snapshot.basePosition;
     const double r = snapshot.baseCommRange;
@@ -91,6 +129,7 @@ void TacticalMapScene::renderWorld(const GuiWorldSnapshot& s) {
         if (!zoneItems_.contains(z.id)) {
             auto* item = new ThreatZoneItem(z);
             addItem(item);
+            item->setVisible(showThreatZones_);
             zoneItems_.insert(z.id, item);
         } else {
             zoneItems_[z.id]->setZoneGeometry(z.center, z.radius, z.type);
@@ -104,8 +143,9 @@ void TacticalMapScene::renderWorld(const GuiWorldSnapshot& s) {
         } else ++it;
     }
 
-    // 3. UAVs & Paths (Z=40 / 50)
+    // 3. UAVs, Paths & Relay Ranges (Z=6 / 40 / 50)
     QSet<int> activeUavs;
+    QSet<int> activeRelayRanges;
     for (const auto& u : s.uavs) {
         activeUavs.insert(u.id);
         if (!uavItems_.contains(u.id)) {
@@ -121,6 +161,22 @@ void TacticalMapScene::renderWorld(const GuiWorldSnapshot& s) {
             pathItems_.insert(u.id, pItem);
         }
         pathItems_[u.id]->setWaypoints(u.plannedPath);
+
+        if (u.type == GuiUAVType::Relay && u.commRange > 0.0) {
+            activeRelayRanges.insert(u.id);
+            if (!relayRangeItems_.contains(u.id)) {
+                auto* rItem = addEllipse(QRectF(),
+                    QPen(QColor(168, 85, 247, 150), 1.5, Qt::DashLine),
+                    QBrush(QColor(168, 85, 247, 22)));
+                rItem->setZValue(6.0);
+                rItem->setAcceptedMouseButtons(Qt::NoButton);
+                rItem->setVisible(showRelayRanges_);
+                relayRangeItems_.insert(u.id, rItem);
+            }
+            const double r = u.commRange;
+            relayRangeItems_[u.id]->setRect(
+                u.position.x() - r, u.position.y() - r, 2.0 * r, 2.0 * r);
+        }
     }
     for (auto it = uavItems_.begin(); it != uavItems_.end();) {
         if (!activeUavs.contains(it.key())) {
@@ -136,18 +192,28 @@ void TacticalMapScene::renderWorld(const GuiWorldSnapshot& s) {
             it = pathItems_.erase(it);
         } else ++it;
     }
+    for (auto it = relayRangeItems_.begin(); it != relayRangeItems_.end();) {
+        if (!activeRelayRanges.contains(it.key())) {
+            removeItem(it.value());
+            delete it.value();
+            it = relayRangeItems_.erase(it);
+        } else ++it;
+    }
+    updatePathVisibility();
 }
 
 void TacticalMapScene::drawBackground(QPainter* painter, const QRectF& rect) {
     painter->fillRect(rect, QColor(15, 23, 42)); // Koyu harita zemini
     QRectF sr = sceneRect();
 
+    if (showGrid_) {
     painter->setPen(QPen(QColor(30, 41, 59), 1));
     const int gridStep = 50;
     for (int x = 0; x <= sr.width(); x += gridStep)
         painter->drawLine(x, 0, x, sr.height());
     for (int y = 0; y <= sr.height(); y += gridStep)
         painter->drawLine(0, y, sr.width(), y);
+}
 
     painter->setPen(QPen(QColor(56, 189, 248, 120), 2));
     painter->drawRect(sr);
@@ -162,6 +228,7 @@ void TacticalMapScene::mousePressEvent(QGraphicsSceneMouseEvent* event) {
             if (auto* uav = dynamic_cast<UAVGraphicsItem*>(item)) {
                 selectedUavId_ = uav->uavId();
                 emit uavSelected(selectedUavId_);
+                updatePathVisibility();
                 return;
             }
         }

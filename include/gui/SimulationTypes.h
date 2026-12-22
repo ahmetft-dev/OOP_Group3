@@ -21,6 +21,7 @@ struct GuiUAVSnapshot {
     double battery = 100.0;
     GuiFlightMode mode = GuiFlightMode::Moving;
     GuiCommStatus comm = GuiCommStatus::Connected;
+    double commRange = 0.0;
     QVector<QPointF> plannedPath;
 };
 
@@ -91,6 +92,7 @@ public:
         world_.width = 800.0;
         world_.height = 600.0;
         world_.simTime = 0.0;
+        
 
         world_.obstacles.push_back({1, QRectF(320, 220, 80, 50)});
         world_.zones.push_back({1, ZoneType::Radar, QPointF(550, 200), 90.0});
@@ -113,6 +115,7 @@ public:
             u.battery = (i == 3) ? 18.0 : (95.0 - i * 8.0);
             u.mode = (i == 3) ? GuiFlightMode::ReturningHome : GuiFlightMode::Moving;
             u.comm = (i == 5) ? GuiCommStatus::Disconnected : (i == 4 ? GuiCommStatus::Relayed : GuiCommStatus::Connected);
+            u.commRange = (types[i] == GuiUAVType::Relay) ? 260.0 : 200.0;
             u.plannedPath = { u.position, QPointF(680.0, 80.0 + i * 80.0) };
             world_.uavs.push_back(u);
         }
