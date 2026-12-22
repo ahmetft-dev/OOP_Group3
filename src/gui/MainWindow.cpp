@@ -273,6 +273,11 @@ void MainWindow::refreshSnapshot() {
 #endif
 
     syncReplaySlider();
+    if (controlPanel_) {
+        if (auto* adapter = dynamic_cast<CoreEngineAdapter*>(engine_)) {
+            controlPanel_->setFormationSelection(adapter->currentFormation());
+        }
+    }
 }
 
 void MainWindow::onReplaySliderChanged(int index) {

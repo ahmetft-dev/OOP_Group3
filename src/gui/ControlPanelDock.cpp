@@ -2,6 +2,7 @@
 #include "..\..\include\gui\ControlPanelDock.h"
 #include <QVBoxLayout>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QGroupBox>
 
 ControlPanelDock::ControlPanelDock(QWidget* parent) : QWidget(parent) {
@@ -68,4 +69,11 @@ void ControlPanelDock::updateSelectedUav(const GuiUAVSnapshot* uav) {
             .arg(uav->position.y(), 0, 'f', 1)
             .arg(uav->speed, 0, 'f', 1)
             .arg(uav->battery, 0, 'f', 1));
+}
+void ControlPanelDock::setFormationSelection(const QString& formation) {
+    if (!formationCombo_) return;
+    const int idx = formationCombo_->findText(formation);
+    if (idx < 0 || formationCombo_->currentIndex() == idx) return;
+    QSignalBlocker blocker(formationCombo_);
+    formationCombo_->setCurrentIndex(idx);
 }

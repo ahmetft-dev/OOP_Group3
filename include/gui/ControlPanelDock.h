@@ -11,6 +11,7 @@ class ControlPanelDock : public QWidget {
 public:
     explicit ControlPanelDock(QWidget* parent = nullptr);
     void updateSelectedUav(const GuiUAVSnapshot* uav);
+    void setFormationSelection(const QString& formation);
 
 signals:
     void modeChanged(InteractionMode mode);

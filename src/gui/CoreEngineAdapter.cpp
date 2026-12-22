@@ -422,6 +422,16 @@ bool CoreEngineAdapter::seekReplay(std::size_t frameIndex) {
     return replayController_.seek(frameIndex);
 }
 
+QString CoreEngineAdapter::currentFormation() const {
+    if (!engine_) return QStringLiteral("None");
+    switch (engine_->getSnapshot().formation) {
+        case FormationType::V:      return QStringLiteral("V-Formation");
+        case FormationType::Circle: return QStringLiteral("Circle");
+        case FormationType::None:
+        default:                    return QStringLiteral("None");
+    }
+}
+
 std::optional<GuiWorldSnapshot> CoreEngineAdapter::currentReplaySnapshot() const {
     const auto frame = currentReplayFrame();
     if (!frame.has_value()) {

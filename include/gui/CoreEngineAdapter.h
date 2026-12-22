@@ -18,6 +18,8 @@ public:
     CoreEngineAdapter();
     explicit CoreEngineAdapter(const Scenario& scenario);
 
+    QString currentFormation() const;
+
     void start() override;
     void pause() override;
     void reset() override;
