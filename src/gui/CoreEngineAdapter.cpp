@@ -58,6 +58,7 @@ void applyDefaultAltitudes(WorldSnapshot& world) {
 GuiUAVSnapshot convertUav(const UAVSnapshot& cu) {
     GuiUAVSnapshot gu;
     gu.id = cu.id;
+    gu.commRange = cu.commRange;
     switch (cu.type) {
         case UAVType::Recon: gu.type = GuiUAVType::Recon; break;
         case UAVType::Cargo: gu.type = GuiUAVType::Cargo; break;
@@ -305,7 +306,16 @@ GuiWorldSnapshot CoreEngineAdapter::convertFrameToGuiSnapshot(const RecordedFram
     gw.baseCommRange = scenario_.base.commRange;
 
     for (const auto& cu : frame.uavs) {
-        gw.uavs.push_back(convertUav(cu));
+        GuiUAVSnapshot gu = convertUav(cu);
+        if (gu.commRange <= 0.0) {
+            for (const auto& spec : scenario_.uavs) {
+                if (spec.id == gu.id) {
+                    gu.commRange = spec.commRange;
+                    break;
+                }
+            }
+        }
+        gw.uavs.push_back(std::move(gu));
     }
     appendZones(gw, frame.threats, frame.noFlyZones);
     appendObstacles(gw, scenario_.obstacles);

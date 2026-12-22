@@ -88,6 +88,7 @@ void MainWindow::setupUi() {
 
     radarWidget_ = new RadarSweepWidget(rightContainer);
     controlPanel_ = new ControlPanelDock(rightContainer);
+    
     rightLayout->addWidget(radarWidget_);
 
 #ifdef AEROGRID_HAS_TELEMETRY_QT
@@ -169,6 +170,12 @@ void MainWindow::setupUi() {
     connect(controlPanel_, &ControlPanelDock::formationChanged, this, [this](const QString& f) {
         if (engine_) engine_->setFormation(f);
     });
+    connect(controlPanel_, &ControlPanelDock::baseRangeToggled, mapScene_, &TacticalMapScene::setShowBaseRange);
+    connect(controlPanel_, &ControlPanelDock::relayRangesToggled, mapScene_, &TacticalMapScene::setShowRelayRanges);
+    connect(controlPanel_, &ControlPanelDock::pathsToggled, mapScene_, &TacticalMapScene::setShowPaths);
+    connect(controlPanel_, &ControlPanelDock::selectedPathOnlyToggled, mapScene_, &TacticalMapScene::setShowSelectedPathOnly);
+    connect(controlPanel_, &ControlPanelDock::threatZonesToggled, mapScene_, &TacticalMapScene::setShowThreatZones);
+    connect(controlPanel_, &ControlPanelDock::gridToggled, mapScene_, &TacticalMapScene::setShowGrid);
 
     connect(mapScene_, &TacticalMapScene::uavSelected, this, [this](int id) {
         selectedUavId_ = id;

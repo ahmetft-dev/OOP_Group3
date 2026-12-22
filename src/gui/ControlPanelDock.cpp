@@ -4,11 +4,22 @@
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QGroupBox>
+#include <QCheckBox>
 
 ControlPanelDock::ControlPanelDock(QWidget* parent) : QWidget(parent) {
     auto* layout = new QVBoxLayout(this);
 
     auto* modeBox = new QGroupBox("Etkileşim Modları", this);
+    auto* layerGroup = new QGroupBox("Harita Katmanları", this);
+    auto* layerLayout = new QVBoxLayout(layerGroup);
+
+    auto* baseRangeCb = new QCheckBox("Üs Menzili", layerGroup);
+    auto* relayRangeCb = new QCheckBox("Relay Menzilleri", layerGroup);
+    auto* pathsCb = new QCheckBox("Planlanan Rotalar", layerGroup);
+    auto* selectedPathCb = new QCheckBox("Sadece Seçili İHA Rotası", layerGroup);
+    auto* zonesCb = new QCheckBox("Tehdit Bölgeleri (Radar / No-Fly)", layerGroup);
+    auto* gridCb = new QCheckBox("Arka Plan Izgarası", layerGroup);
+
     auto* modeLayout = new QVBoxLayout(modeBox);
     auto* btnSelect = new QPushButton("Seç (Select)", this);
     auto* btnPan = new QPushButton("Kaydır (Pan)", this);
@@ -16,17 +27,44 @@ ControlPanelDock::ControlPanelDock(QWidget* parent) : QWidget(parent) {
     auto* btnRadar = new QPushButton("Radar Ekle", this);
     auto* btnNoFly = new QPushButton("No-Fly Ekle", this);
 
+    
+
     modeLayout->addWidget(btnSelect);
     modeLayout->addWidget(btnPan);
     modeLayout->addWidget(btnWaypoint);
     modeLayout->addWidget(btnRadar);
     modeLayout->addWidget(btnNoFly);
 
+    baseRangeCb->setChecked(true);
+    relayRangeCb->setChecked(true);
+    pathsCb->setChecked(true);
+    selectedPathCb->setChecked(false);
+    zonesCb->setChecked(true);
+    gridCb->setChecked(true);
+
+    layerLayout->addWidget(baseRangeCb);
+    layerLayout->addWidget(relayRangeCb);
+    layerLayout->addWidget(pathsCb);
+    layerLayout->addWidget(selectedPathCb);
+    layerLayout->addWidget(zonesCb);
+    layerLayout->addWidget(gridCb);
+
+    
+
     connect(btnSelect, &QPushButton::clicked, this, [this]() { emit modeChanged(InteractionMode::Select); });
     connect(btnPan, &QPushButton::clicked, this, [this]() { emit modeChanged(InteractionMode::Pan); });
     connect(btnWaypoint, &QPushButton::clicked, this, [this]() { emit modeChanged(InteractionMode::SetWaypoint); });
     connect(btnRadar, &QPushButton::clicked, this, [this]() { emit modeChanged(InteractionMode::AddRadar); });
     connect(btnNoFly, &QPushButton::clicked, this, [this]() { emit modeChanged(InteractionMode::AddNoFly); });
+    connect(baseRangeCb, &QCheckBox::toggled, this, &ControlPanelDock::baseRangeToggled);
+    connect(relayRangeCb, &QCheckBox::toggled, this, &ControlPanelDock::relayRangesToggled);
+    connect(pathsCb, &QCheckBox::toggled, this, [this, selectedPathCb](bool checked) {
+        selectedPathCb->setEnabled(checked);
+        emit pathsToggled(checked);
+    });
+    connect(selectedPathCb, &QCheckBox::toggled, this, &ControlPanelDock::selectedPathOnlyToggled);
+    connect(zonesCb, &QCheckBox::toggled, this, &ControlPanelDock::threatZonesToggled);
+    connect(gridCb, &QCheckBox::toggled, this, &ControlPanelDock::gridToggled);
 
     auto* paramBox = new QGroupBox("Görev Parametreleri", this);
     auto* paramLayout = new QVBoxLayout(paramBox);
@@ -52,6 +90,7 @@ ControlPanelDock::ControlPanelDock(QWidget* parent) : QWidget(parent) {
     infoLayout->addWidget(uavInfoLabel_);
 
     layout->addWidget(modeBox);
+    layout->addWidget(layerGroup);
     layout->addWidget(paramBox);
     layout->addWidget(infoBox);
     layout->addStretch();
