@@ -1,0 +1,65 @@
+#ifndef CORE_ENGIN_ADAPTER
+#define CORE_ENGIN_ADAPTER
+
+
+#include "gui/SimulationTypes.h"
+#include "core/SimulationEngine.h"
+#include "io/ScenarioManager.h"
+#include "navigation/NavigationService.h"
+#include "telemetry/ReplayController.h"
+#include "telemetry/TelemetryRecorder.h"
+
+#include <cstddef>
+#include <memory>
+#include <optional>
+
+class CoreEngineAdapter : public ISimulationEngine {
+public:
+    CoreEngineAdapter();
+    explicit CoreEngineAdapter(const Scenario& scenario);
+
+    QString currentFormation() const;
+
+    void start() override;
+    void pause() override;
+    void reset() override;
+    bool isRunning() const override;
+    void step(double dt) override;
+    GuiWorldSnapshot getSnapshot() const override;
+
+    void setTarget(int uavId, const QPointF& point) override;
+    void addThreat(const ZoneSnapshot& zone) override;
+    void addNoFlyZone(const ZoneSnapshot& zone) override;
+    void setFormation(const QString& formation) override;
+    bool loadScenario(const QString& filePath, QString& errorOut) override;
+
+    // Telemetry / Replay (Üye 4)
+    std::size_t replayFrameCount() const override;
+    bool enterReplayMode() override;
+    void exitReplayMode() override;
+    bool isInReplayMode() const override;
+    bool seekReplay(std::size_t frameIndex) override;
+    std::optional<GuiWorldSnapshot> currentReplaySnapshot() const override;
+
+    // TelemetryTableModel ve ChartDashboard için ham core verileri
+    WorldSnapshot getCoreSnapshot() const;
+    std::optional<RecordedFrame> currentReplayFrame() const;
+
+private:
+    static Scenario makeDefaultScenario();
+    void rebuildEngine();
+    void syncNavigationMap(const WorldSnapshot& world);
+    GuiWorldSnapshot convertToGuiSnapshot(const WorldSnapshot& cw) const;
+    GuiWorldSnapshot convertFrameToGuiSnapshot(const RecordedFrame& frame) const;
+
+    Scenario scenario_;
+    ScenarioManager scenarioManager_;
+    NavigationService navigation_;
+    std::unique_ptr<SimulationEngine> engine_;
+    TelemetryRecorder recorder_;
+    ReplayController replayController_;
+    int knownRevision_ = 0;
+    int nextZoneId_ = 1;
+};
+
+#endif
