@@ -7,8 +7,8 @@
 #include <cmath>
 
 namespace {
-    void applyDefaultAltitudes(WorldSnapshot& world) {
-    for (auto& u : world.uavs) {
+    void applyDefaultAltitudes(std::vector<UAVSnapshot>& uavs, const Vec2& basePosition) {
+    for (auto& u : uavs) {
         if (u.altitude > 0.0) continue; // Core gerçek irtifa verirse dokunma
 
         if (u.flightMode == FlightMode::Emergency) {
@@ -34,7 +34,7 @@ namespace {
 
         // Eve dönerken üsse yaklaştıkça kademeli alçalma
         if (u.flightMode == FlightMode::ReturningHome) {
-            const double distToBase = u.position.distanceTo(world.base.position);
+            const double distToBase = u.position.distanceTo(basePosition);
             const double approachFactor = std::clamp(distToBase / 150.0, 0.15, 1.0);
             alt *= approachFactor;
         } else if (u.flightMode == FlightMode::Completed) {
@@ -49,6 +49,10 @@ namespace {
 
         u.altitude = std::max(0.0, alt);
     }
+}
+
+void applyDefaultAltitudes(WorldSnapshot& world) {
+    applyDefaultAltitudes(world.uavs, world.base.position);
 }
 
 GuiUAVSnapshot convertUav(const UAVSnapshot& cu) {
@@ -270,7 +274,7 @@ void CoreEngineAdapter::step(double dt) {
 
         const auto after = engine_->getSnapshot();
         engine_->applyCommStatusUpdates(navigation_.analyzeConnections(after));
-        recorder_.recordIfDue(engine_->getSnapshot());
+        recorder_.recordIfDue(getCoreSnapshot());
     } catch (const std::exception& ex) {
         qWarning() << "CoreEngineAdapter::step error:" << ex.what();
     }
@@ -319,7 +323,11 @@ GuiWorldSnapshot CoreEngineAdapter::getSnapshot() const {
 }
 
 std::optional<RecordedFrame> CoreEngineAdapter::currentReplayFrame() const {
-    return replayController_.currentFrame();
+    auto frame = replayController_.currentFrame();
+    if (frame.has_value()) {
+        applyDefaultAltitudes(frame->uavs, scenario_.base.position);
+    }
+    return frame;
 }
 
 void CoreEngineAdapter::setTarget(int uavId, const QPointF& point) {
@@ -415,7 +423,7 @@ bool CoreEngineAdapter::seekReplay(std::size_t frameIndex) {
 }
 
 std::optional<GuiWorldSnapshot> CoreEngineAdapter::currentReplaySnapshot() const {
-    const auto frame = replayController_.currentFrame();
+    const auto frame = currentReplayFrame();
     if (!frame.has_value()) {
         return std::nullopt;
     }
