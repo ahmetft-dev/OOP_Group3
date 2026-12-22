@@ -465,7 +465,7 @@ void SimulationEngine::planPendingPaths() {
                 returnPath = &next.newReturnPlan->path;
             }
             if (returnPath->failureReason.empty()) {
-                next.returnEnergy = uav.estimateReturnEnergy(returnPath->waypoints);
+                next.returnEnergy = estimateReturnEnergy(uav, returnPath->waypoints);
             }
             if (cached && returnPath == &cached->path && !samePoint(cached->origin, uav.getPosition()) &&
                 next.returnEnergy && !uav.hasEnergyForReturn(*next.returnEnergy)) {
@@ -473,7 +473,7 @@ void SimulationEngine::planPendingPaths() {
                 next.newReturnPlan = ReturnPlan{uav.getPosition(), planHome(uav)};
                 returnPath = &next.newReturnPlan->path;
                 next.returnEnergy = returnPath->failureReason.empty() ?
-                    uav.estimateReturnEnergy(returnPath->waypoints) : std::nullopt;
+                    estimateReturnEnergy(uav, returnPath->waypoints) : std::nullopt;
             }
         }
 
@@ -536,7 +536,7 @@ void SimulationEngine::checkReturnAfterMovement(RuntimeUav& aircraft) {
         aircraft.returnEnergy = uav.estimateReturnEnergy({});
     } else if (const auto& cached = aircraft.returnPlan;
                cached && cached->path.failureReason.empty() && canReuseReturnPlan(*cached, uav)) {
-        aircraft.returnEnergy = uav.estimateReturnEnergy(cached->path.waypoints);
+        aircraft.returnEnergy = estimateReturnEnergy(uav, cached->path.waypoints);
     } else {
         aircraft.returnEnergy.reset();
     }
@@ -578,7 +578,7 @@ void SimulationEngine::installPath(RuntimeUav& aircraft, PreparedPath path) {
     }
 
     if (uav.hasReturnOrder()) {
-        aircraft.returnEnergy = uav.estimateReturnEnergy(path.waypoints);
+        aircraft.returnEnergy = estimateReturnEnergy(uav, path.waypoints);
         if (!aircraft.returnEnergy) {
             uav.enterEmergency("Return route cannot be flown with the current motion limits.");
             return;
@@ -589,6 +589,11 @@ void SimulationEngine::installPath(RuntimeUav& aircraft, PreparedPath path) {
         }
     }
     uav.setPlannedPath(std::move(path.waypoints));
+}
+
+std::optional<ReturnEnergyEstimate> SimulationEngine::estimateReturnEnergy(
+    const UAV& uav, const std::vector<Vec2>& waypoints) const {
+    return uav.estimateReturnEnergy(waypoints, [this](Vec2 from, Vec2 to) { return allowsMovement(from, to); });
 }
 
 SimulationEngine::RuntimeUav& SimulationEngine::findUav(int uavId) {

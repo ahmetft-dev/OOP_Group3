@@ -29,7 +29,8 @@ public:
     Vec2 getTarget() const noexcept;
     FlightMode getFlightMode() const noexcept;
     bool needsBatteryReturn(const std::optional<ReturnEnergyEstimate>& estimate = std::nullopt) const;
-    std::optional<ReturnEnergyEstimate> estimateReturnEnergy(const std::vector<Vec2>& waypoints) const noexcept;
+    std::optional<ReturnEnergyEstimate> estimateReturnEnergy(
+        const std::vector<Vec2>& waypoints, const MovementCheck& allowsMovement = {}) const;
     bool hasEnergyForReturn(const ReturnEnergyEstimate& estimate) const noexcept;
     bool hasReturnOrder() const noexcept;
     bool acceptsRoute() const noexcept;
@@ -66,8 +67,24 @@ private:
         Vec2 pointAt(double angle) const noexcept;
     };
 
+    struct RouteCorner {
+        double arrivalSpeed = 0.0;
+        std::optional<RouteTurn> turn;
+    };
+
+    struct RouteMotion {
+        Vec2 position;
+        Vec2 velocity;
+        double heading;
+        std::size_t waypoint = 0;
+        std::optional<RouteCorner> corner;
+    };
+
     std::optional<RouteTurn> planTurn(Vec2 position, Vec2 waypoint, Vec2 next,
-                                      double speed, const MovementCheck& allowsMovement) const;
+                                      double speed, double speedLimit, const MovementCheck& allowsMovement) const;
+    double advanceRoute(RouteMotion& motion, const std::vector<Vec2>& waypoints, double duration,
+                        double speedLimit, const MovementCheck& allowsMovement) const;
+    void followRoute(double dt, double speedLimit, const MovementCheck& allowsMovement);
     Vec2 limitVelocity(Vec2 desiredVelocity) const;
     void changeMissionTarget(Vec2 newTarget) noexcept;
     void discardPath(bool preserveVelocity = false) noexcept;
@@ -90,7 +107,7 @@ private:
     CommStatus commStatus = CommStatus::Disconnected;
     std::vector<Vec2> plannedPath;
     std::size_t nextWaypoint = 0;
-    std::optional<RouteTurn> routeTurn;
+    std::optional<RouteCorner> routeCorner;
 };
 
 #endif
