@@ -341,6 +341,7 @@ void SimulationEngine::updateTarget(RuntimeUav& aircraft, Vec2 target, bool pres
     if (!samePoint(aircraft.uav->getTarget(), target)) {
         aircraft.uav->setTarget(target, preserveVelocity);
         aircraft.needsPath = aircraft.uav->acceptsRoute();
+        aircraft.pendingRelayPath.reset();
         aircraft.routeIssue.reset();
         aircraft.blockedSeconds = 0.0;
         aircraft.retryingBlockedRoute = false;
@@ -444,32 +445,32 @@ void SimulationEngine::applyRelayAssignments(const std::vector<RelayAssignment>&
             auto request = relay.uav->getSnapshot();
             request.target = *target;
             request.plannedPath.clear();
-            auto route = preparePath(request, pathPlanner(world, request), false);
-            if (route.failureReason.empty() && !routeIsClear(request.position, route.waypoints)) {
-                route = {{}, "Relay route crosses an obstacle or no-fly zone."};
-            }
-            routes[i] = std::move(route);
+            routes[i] = prepareRelayPath(world, request);
         }
     }
 
     for (std::size_t i = 0; i < assignments.size(); ++i) {
         const RelayAssignment& assignment = assignments[i];
         RuntimeUav& relay = *relays[i];
+        const auto& route = routes[i];
+        const bool carryVelocity = route && route->failureReason.empty() &&
+            relay.uav->canCarryVelocityInto(route->waypoints);
         if (assignment.target) {
-            if (routes[i] && !routes[i]->failureReason.empty()) {
-                relay.routeIssue = routes[i]->failureReason;
+            if (route && !route->failureReason.empty()) {
+                relay.routeIssue = route->failureReason;
                 continue;
             }
             const Vec2 missionTarget = relay.relayAssignment
                 ? relay.relayAssignment->missionTarget : relay.uav->getTarget();
-            updateTarget(relay, *assignment.target, true);
+            updateTarget(relay, *assignment.target, carryVelocity);
             setRelayAssignment(relay, ActiveRelayAssignment{*assignment.assignedUavId, missionTarget});
         } else if (relay.relayAssignment) {
-            updateTarget(relay, relay.relayAssignment->missionTarget, true);
+            updateTarget(relay, relay.relayAssignment->missionTarget, carryVelocity);
             setRelayAssignment(relay, std::nullopt);
         }
         if (routes[i]) {
-            installPath(relay, std::move(*routes[i]));
+            // Steering still sees no waypoints for the new target until step().
+            relay.pendingRelayPath = std::move(routes[i]);
         }
     }
 }
@@ -553,7 +554,14 @@ void SimulationEngine::planPendingPaths() {
         if (next.divertHome && returnPath) {
             next.path = *returnPath;
         } else if (!next.divertHome && pathPlanner && aircraft.needsPath) {
-            next.path = plan(plannerWorld().uavs[i], false);
+            if (aircraft.pendingRelayPath) {
+                next.path = aircraft.pendingRelayPath;
+            } else if (aircraft.relayAssignment) {
+                const auto& worldForPlan = plannerWorld();
+                next.path = prepareRelayPath(worldForPlan, worldForPlan.uavs[i]);
+            } else {
+                next.path = plan(plannerWorld().uavs[i], false);
+            }
         }
     }
 
@@ -592,6 +600,7 @@ bool SimulationEngine::canReuseReturnPlan(const ReturnPlan& plan, const UAV& uav
 void SimulationEngine::beginReturnHome(RuntimeUav& aircraft) {
     aircraft.uav->orderReturnHome(initialScenario.base.position);
     setRelayAssignment(aircraft, std::nullopt);
+    aircraft.pendingRelayPath.reset();
     aircraft.needsPath = aircraft.uav->acceptsRoute();
     aircraft.returnPlan.reset();
     if (!aircraft.needsPath) {
@@ -630,10 +639,20 @@ SimulationEngine::PreparedPath SimulationEngine::preparePath(const UAVSnapshot& 
     return {std::move(*waypoints), {}};
 }
 
+SimulationEngine::PreparedPath SimulationEngine::prepareRelayPath(
+    const WorldSnapshot& world, const UAVSnapshot& request) const {
+    auto route = preparePath(request, pathPlanner(world, request), false);
+    if (route.failureReason.empty() && !routeIsClear(request.position, route.waypoints)) {
+        return {{}, "Relay route crosses an obstacle or no-fly zone."};
+    }
+    return route;
+}
+
 void SimulationEngine::installPath(RuntimeUav& aircraft, PreparedPath path) {
     auto& uav = *aircraft.uav;
     const bool retryingBlockedRoute = std::exchange(aircraft.retryingBlockedRoute, false);
     aircraft.needsPath = false;
+    aircraft.pendingRelayPath.reset();
     aircraft.blockedSeconds = 0.0;
     aircraft.routeIssue.reset();
     if (!path.failureReason.empty()) {
@@ -710,6 +729,7 @@ void SimulationEngine::addNoFlyZone(const ZoneSpec& zone) {
 void SimulationEngine::invalidatePlannedPaths() noexcept {
     for (auto& aircraft : uavs) {
         aircraft.retryingBlockedRoute = false;
+        aircraft.pendingRelayPath.reset();
         aircraft.uav->clearPlannedPath(pathPlanner && !aircraft.uav->hasReturnOrder());
         aircraft.needsPath = aircraft.uav->acceptsRoute();
         aircraft.returnPlan.reset();

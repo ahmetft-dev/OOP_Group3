@@ -57,6 +57,7 @@ private:
         std::unique_ptr<UAV> uav;
         bool needsPath = true;
         std::optional<ActiveRelayAssignment> relayAssignment = std::nullopt;
+        std::optional<PreparedPath> pendingRelayPath = std::nullopt;
         std::optional<ReturnPlan> returnPlan = std::nullopt;
         std::optional<ReturnEnergyEstimate> returnEnergy = std::nullopt;
         std::optional<std::string> routeIssue = std::nullopt;
@@ -71,6 +72,7 @@ private:
     void checkReturnAfterMovement(RuntimeUav& aircraft);
     void planPendingPaths();
     PreparedPath preparePath(const UAVSnapshot& request, const PathResult& result, bool returningHome) const;
+    PreparedPath prepareRelayPath(const WorldSnapshot& world, const UAVSnapshot& request) const;
     void installPath(RuntimeUav& aircraft, PreparedPath path);
     std::optional<ReturnEnergyEstimate> estimateReturnEnergy(const UAV& uav, const std::vector<Vec2>& waypoints) const;
     bool canReuseReturnPlan(const ReturnPlan& plan, const UAV& uav) const;

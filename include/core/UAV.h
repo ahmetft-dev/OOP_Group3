@@ -34,6 +34,7 @@ public:
     bool hasEnergyForReturn(const ReturnEnergyEstimate& estimate) const noexcept;
     bool hasReturnOrder() const noexcept;
     bool acceptsRoute() const noexcept;
+    bool canCarryVelocityInto(const std::vector<Vec2>& waypoints) const noexcept;
     bool hasPlannedRoute() const noexcept { return !plannedPath.empty(); }
     bool wasMovementBlocked() const noexcept { return movementBlocked; }
     FlightMode previewReturnHome(Vec2 base) const noexcept;

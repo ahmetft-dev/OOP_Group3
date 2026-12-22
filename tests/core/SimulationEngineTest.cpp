@@ -717,13 +717,16 @@ void testRelayAssignments() {
     engine.applyRelayAssignments({{63, 21, Vec2{80.0, 60.0}}});
     const WorldSnapshot assigned = engine.getSnapshot();
     check(assigned.uavs[2].relayAssignedUavId == 21 && assigned.uavs[2].target.x == 80.0 &&
-          !assigned.uavs[2].plannedPath.empty() && assigned.uavs[2].plannedPath.back().x == 80.0 &&
+          assigned.uavs[2].plannedPath.empty() &&
           near(assigned.uavs[2].speed, before.speed),
-          "A reachable assignment should replace the route and preserve the Relay's speed.");
+          "An aligned Relay should preserve its speed while steering waits for the new route.");
     check(assigned.uavs[0].target.x == 140.0 && assigned.uavs[0].commStatus == CommStatus::Disconnected &&
           assigned.mapRevision == 0, "The assignment should not change the client UAV or the map.");
     engine.step(0.05);
-    check(relayRequests.size() == 2 && relayRequests.back().x == 80.0,
+    const auto steered = engine.getSnapshot().uavs[2];
+    check(relayRequests.size() == 2 && relayRequests.back().x == 80.0 &&
+          !steered.plannedPath.empty() && steered.plannedPath.back().x == 80.0 &&
+          steered.position.x > before.position.x,
           "The next step should use the route validated at assignment time.");
 
     engine.applyRelayAssignments({{63, 21, Vec2{80.0, 60.0}}});
@@ -752,6 +755,61 @@ void testRelayAssignments() {
     engine.reset();
     const UAVSnapshot reset = engine.getSnapshot().uavs[2];
     check(!reset.relayAssignedUavId && reset.target.x == 140.0, "Reset should restore the scenario mission.");
+}
+
+void testRelayReorientsBeforeTakingReplacementRoute() {
+    for (const bool sameHeading : {false, true}) {
+        SimulationEngine engine(makeScenario(), [](const WorldSnapshot&, const UAVSnapshot& request) {
+            return PathResult{true, {request.position, request.target}, {}};
+        });
+        engine.setTarget(63, {110.0, 60.0});
+        engine.start();
+        engine.step(0.2);
+        const auto moving = engine.getSnapshot().uavs[2];
+        check(moving.speed > 0.0, "The Relay should be moving before it receives a replacement route.");
+        const Vec2 target = sameHeading ? moving.position + Vec2{0.01, 0.0} : Vec2{35.0, 60.0};
+        engine.applyRelayAssignments({{63, 21, target}});
+        const auto awaiting = engine.getSnapshot().uavs[2];
+        check(awaiting.plannedPath.empty() && awaiting.speed == 0.0 &&
+              awaiting.position.distanceTo(moving.position) == 0.0,
+              "A sharp turn or insufficient braking room requires a stopped handoff.");
+
+        engine.step(0.1);
+        const auto current = engine.getSnapshot().uavs[2];
+        if (sameHeading) {
+            check(current.flightMode == FlightMode::Completed && current.position.distanceTo(target) == 0.0,
+                  "A short replacement route should reach the target without overshooting.");
+        } else {
+            check(current.position.distanceTo(moving.position) == 0.0 && current.speed == 0.0 &&
+                  current.headingRad != moving.headingRad,
+                  "The Relay should turn toward the replacement route before translating.");
+        }
+    }
+}
+
+void testMapChangeInvalidatesStagedRelayPath() {
+    Scenario scenario = makeScenario();
+    int assignmentsPlanned = 0;
+    const Vec2 target{90.0, 60.0};
+    SimulationEngine engine(scenario, [&](const WorldSnapshot& world, const UAVSnapshot& request) {
+        if (request.id == 63 && request.target.distanceTo(target) == 0.0) {
+            ++assignmentsPlanned;
+            if (world.mapRevision != 0) {
+                return PathResult{true, {request.position, {45.0, 45.0}, {70.0, 45.0}, target}, {}};
+            }
+        }
+        return PathResult{true, {request.position, request.target}, {}};
+    });
+    engine.applyRelayAssignments({{63, 21, target}});
+    check(assignmentsPlanned == 1 && engine.getSnapshot().uavs[2].plannedPath.empty(),
+          "The original relay path should be validated and staged.");
+    engine.addObstacle({"late-relay-obstacle", ZoneShape::Rectangle, {50.0, 58.0}, 10.0, 4.0, 0.0});
+    engine.start();
+    engine.step(0.05);
+    const auto relay = engine.getSnapshot().uavs[2];
+    check(assignmentsPlanned == 2 && !relay.plannedPath.empty() &&
+          relay.plannedPath.front().distanceTo({45.0, 45.0}) == 0.0,
+          "A map change should discard the staged relay path and validate a new route.");
 }
 
 void testUnreachableRelayAssignmentKeepsMission() {
@@ -1333,6 +1391,8 @@ int main() {
     testInvalidPlannerBatch();
     testCommunicationUpdates();
     testRelayAssignments();
+    testRelayReorientsBeforeTakingReplacementRoute();
+    testMapChangeInvalidatesStagedRelayPath();
     testUnreachableRelayAssignmentKeepsMission();
     testInvalidRelayAssignments();
     testLowBatteryCancelsRelayAssignment();

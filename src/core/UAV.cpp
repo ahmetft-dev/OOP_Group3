@@ -620,6 +620,20 @@ bool UAV::acceptsRoute() const noexcept {
     return !flightState.isStopped();
 }
 
+bool UAV::canCarryVelocityInto(const std::vector<Vec2>& waypoints) const noexcept {
+    const Vec2 position = getPosition();
+    const auto first = std::find_if(waypoints.begin(), waypoints.end(), [position](Vec2 waypoint) {
+        return waypoint.distanceTo(position) > 0.0;
+    });
+    if (first == waypoints.end()) {
+        return false;
+    }
+    const Vec2 offset = *first - position;
+    const double routeHeading = std::atan2(offset.y, offset.x);
+    return std::abs(headingDifference(headingRad, routeHeading)) <= headingTolerance &&
+           stoppingDistance(velocity.length(), maxAcceleration) <= offset.length();
+}
+
 FlightMode UAV::previewReturnHome(Vec2 base) const noexcept {
     return flightState.previewReturnHome(getPosition().distanceTo(base) == 0.0);
 }

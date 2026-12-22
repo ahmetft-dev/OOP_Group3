@@ -436,7 +436,11 @@ void SimulationEngine::applyRelayAssignments(
 
 An active assignment temporarily changes the Relay's target. With an
 installed path planner, Core checks the replacement route before accepting
-the assignment. A valid replacement carries over the current velocity.
+the assignment and stages it until the next simulation step, after that
+step's steering has been calculated. A map revision discards the staged
+route and triggers a new route check. Velocity carries over if it already
+follows the first leg and has room to brake along it. Otherwise the Relay
+starts the replacement route from rest.
 An unreachable replacement leaves the current mission and velocity in place
 and reports the reason in `routeIssue`. The snapshot contains
 `relayAssignedUavId` for accepted assignments. Cancellation restores the mission
