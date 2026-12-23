@@ -74,7 +74,9 @@ add_test(
 # Navigation-only real-flight acceptance: active Circle, 90-degree turn,
 # subsequent independent missions, separation >= 20 units, 5/5 completion.
 add_executable(shared_circle_mission_test SharedCircleMissionTest.cpp)
-target_link_libraries(shared_circle_mission_test PRIVATE aerogrid_navigation_runtime)
+target_link_libraries(shared_circle_mission_test PRIVATE aerogrid_navigation_runtime aerogrid_io)
+target_compile_definitions(shared_circle_mission_test PRIVATE
+  AEROGRID_CIRCLE_SCENARIO_PATH="${PROJECT_SOURCE_DIR}/tests/navigation/fixtures/shared_circle_5uav.json")
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(shared_circle_mission_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
 endif()

@@ -1,4 +1,5 @@
 #include "navigation/NavigationRuntime.h"
+#include "io/ScenarioLoader.h"
 
 #include <algorithm>
 #include <array>
@@ -25,27 +26,23 @@ const UAVSnapshot& byId(const WorldSnapshot& s, int id) {
 }
 
 Scenario makeScenario() {
-    Scenario s;
-    s.map = {1400.0, 1300.0, 10.0};
-    s.base.position = {50.0, 50.0};
-    s.base.commRange = 2000.0;
-    s.formation = FormationType::Circle;
-    const double radius = 70.0 / (2.0 * std::sin(pi / 5.0));
-    const Vec2 center{400.0 - radius, 400.0};
-    for (int i = 0; i < 5; ++i) {
-        const double angle = 2.0 * pi * static_cast<double>(i) / 5.0;
-        UAVSpec u;
-        u.id = i + 1;
-        u.type = UAVType::Recon;
-        u.position = {center.x + radius * std::cos(angle),
-                      center.y + radius * std::sin(angle)};
-        u.maxSpeed = 22.0;
-        u.batteryPct = 100.0;
-        u.commRange = 2000.0;
-        u.target = {1050.0, 400.0};
-        s.uavs.push_back(u);
+    ScenarioLoader loader;
+    const auto loaded = loader.loadFromFile(AEROGRID_CIRCLE_SCENARIO_PATH);
+    if (!loaded.ok()) {
+        std::string reason = "JSON Circle scenario failed to load";
+        for (const auto& error : loaded.errors) reason += " | " + error;
+        throw std::runtime_error(reason);
     }
-    return s;
+    require(loaded.scenario->formation == FormationType::Circle,
+            "JSON Circle scenario unexpectedly selects a different formation");
+    require(loaded.scenario->uavs.size() == 5,
+            "JSON Circle acceptance requires exactly five UAVs");
+    for (int i = 0; i < 5; ++i) {
+        const auto& uav = loaded.scenario->uavs[static_cast<std::size_t>(i)];
+        require(uav.id == i + 1 && uav.type == UAVType::Recon,
+                "JSON UAV IDs/types are not in the expected order");
+    }
+    return *loaded.scenario;
 }
 
 struct Result {
@@ -58,6 +55,7 @@ struct Result {
     int circleNorthTicks = 0;
     int releasedTicks = 0;
     int postReleaseCircleTicks = 0;
+    std::string releaseReason;
     int completed = 0;
     double turnDegrees = 0.0;
     std::array<double, 5> firstGoalTime{};
@@ -110,6 +108,9 @@ Result execute(const std::string& csvPath) {
             status.applied == FormationType::None) ++r.releasedTicks;
         if (phase == 2 && status.applied == FormationType::Circle)
             ++r.postReleaseCircleTicks;
+        if (phase == 2 && status.applied == FormationType::None &&
+            r.releaseReason.empty() && !status.reason.empty())
+            r.releaseReason = status.reason;
         for (std::size_t i = 0; i < world.uavs.size(); ++i) {
             const auto& a = world.uavs[i];
             if (csv.good()) csv << world.simTimeSec << ',' << a.id << ','
@@ -157,6 +158,7 @@ int main(int argc, char** argv) {
                   << " northTicks=" << r.circleNorthTicks
                   << " releasedTicks=" << r.releasedTicks
                   << " postReleaseCircleTicks=" << r.postReleaseCircleTicks << "\n"
+                  << "releaseReason=" << r.releaseReason << "\n"
                   << "leaderTurnDegrees=" << r.turnDegrees << "\n"
                   << "completed=" << r.completed << "/5\n";
         for (std::size_t i = 0; i < r.firstGoalTime.size(); ++i)
@@ -166,6 +168,7 @@ int main(int argc, char** argv) {
         require(r.circleNorthTicks >= 20, "Circle not active through the corner");
         require(r.turnDegrees >= 60.0, "Leader did not execute the expected 90-degree turn");
         require(r.releasedTicks >= 20, "Circle was not released for independent missions");
+        require(!r.releaseReason.empty(), "Navigation did not publish a Circle release reason");
         require(r.postReleaseCircleTicks == 0,
                 "Circle reactivated after divergent individual missions were assigned");
         require(r.completed == 5, "Not all five missions reached Completed");
