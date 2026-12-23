@@ -70,3 +70,12 @@ add_test(
     NAME NavigationRuntimeTest
     COMMAND navigation_runtime_test
 )
+
+# Navigation-only real-flight acceptance: active Circle, 90-degree turn,
+# subsequent independent missions, separation >= 20 units, 5/5 completion.
+add_executable(shared_circle_mission_test SharedCircleMissionTest.cpp)
+target_link_libraries(shared_circle_mission_test PRIVATE aerogrid_navigation_runtime)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(shared_circle_mission_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME NavigationSharedCircleMissionTest COMMAND shared_circle_mission_test)

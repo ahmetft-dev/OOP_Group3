@@ -11,6 +11,16 @@
 #include <memory>
 #include <optional>
 #include <vector>
+#include <string>
+
+// The selected mode can differ from the actual flight control mode.
+// GUI can display this read-only status without parsing steering commands.
+struct FormationStatus {
+    FormationType selected = FormationType::None;
+    FormationType applied = FormationType::None;
+    std::vector<int> members;
+    std::string reason;
+};
 
 class NavigationService {
 public:
@@ -22,6 +32,7 @@ public:
     std::vector<SteeringCommand> computeSteering(const WorldSnapshot& world, double dt = 0.05);
     std::vector<CommStatusUpdate> analyzeConnections(const WorldSnapshot& world);
     std::vector<RelayAssignment> assignRelayTargets(const WorldSnapshot& world);
+    const FormationStatus& lastFormationStatus() const noexcept { return lastFormationStatus_; }
 
 private:
     std::unique_ptr<DynamicReplanner> replanner_;
@@ -36,6 +47,7 @@ private:
     std::optional<double> formationHeading_;
     int formationLeaderId_ = -1;
     FormationType previousFormation_ = FormationType::None;
+    FormationStatus lastFormationStatus_;
     CommNetworkGraph communications_;
     RelayCoordinator relay_;
 };

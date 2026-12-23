@@ -35,6 +35,10 @@ WorldSnapshot NavigationRuntime::getSnapshot() const {
     return engine_.getSnapshot();
 }
 
+const FormationStatus& NavigationRuntime::formationStatus() const noexcept {
+    return navigation_.lastFormationStatus();
+}
+
 void NavigationRuntime::setTarget(int uavId, Vec2 target) {
     engine_.setTarget(uavId, target);
 }

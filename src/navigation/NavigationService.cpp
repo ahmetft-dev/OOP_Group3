@@ -111,30 +111,51 @@ bool hasClearSegment(const WorldSnapshot& world, Vec2 start, Vec2 goal) {
 }
 
 
-// A circle or V formation is a shared mission, not a way to hold unrelated
-// destination points together. If the final mission destinations cannot fit
-// within the formation footprint, allow Core to pursue each individual route.
-// Otherwise followers can keep a completed leader's old slot indefinitely,
-// or a promoted follower can try to revisit stale waypoints behind obstacles.
-bool missionGoalsSupportFormation(const WorldSnapshot& world) {
-    if (world.uavs.size() < 2 || world.formation == FormationType::None) {
-        return true;
-    }
-    const double count = static_cast<double>(world.uavs.size());
-    const double pi = std::acos(-1.0);
-    // Matches the current FormationController spacing (V=60, Circle=70).
-    const double maxDiameter = world.formation == FormationType::Circle
-        ? 70.0 / std::sin(pi / count)
-        : 2.0 * 60.0 * std::ceil(count / 2.0) * std::sqrt(2.0);
-    const double margin = 20.0; // Tolerance for nonidentical mission endpoints.
-    for (std::size_t i = 0; i < world.uavs.size(); ++i) {
-        for (std::size_t j = i + 1; j < world.uavs.size(); ++j) {
-            if (world.uavs[i].target.distanceTo(world.uavs[j].target) > maxDiameter + margin) {
-                return false;
-            }
+// A formation is formed from UAVs on the SAME CURRENT navigation leg.
+// Their ultimate missions may differ. Assigned communications relays are
+// excluded before assessing compatibility, but remain visible to avoidance.
+// This is a route-leg contract: the scenario/runtime should publish common
+// waypoints as current targets, then publish distinct destinations at release.
+std::vector<UAVSnapshot> selectSharedFormationMembers(const WorldSnapshot& world) {
+    std::vector<const UAVSnapshot*> eligible;
+    for (const auto& uav : world.uavs) {
+        if (canReceiveSteering(uav) && !uav.relayAssignedUavId.has_value() &&
+            !uav.plannedPath.empty() &&
+            std::isfinite(uav.target.x) && std::isfinite(uav.target.y)) {
+            eligible.push_back(&uav);
         }
     }
-    return true;
+    std::sort(eligible.begin(), eligible.end(),
+        [](const UAVSnapshot* a, const UAVSnapshot* b) { return a->id < b->id; });
+
+    // A common waypoint may differ slightly because of grid resolution.
+    constexpr double commonWaypointTolerance = 20.0;
+    // Do not involuntarily assemble far-away aircraft into a formation.
+    const double gatheringRange = world.formation == FormationType::Circle ? 240.0 : 260.0;
+    std::vector<const UAVSnapshot*> best;
+    for (const auto* anchor : eligible) {
+        std::vector<const UAVSnapshot*> group;
+        for (const auto* uav : eligible) {
+            if (anchor->target.distanceTo(uav->target) <= commonWaypointTolerance &&
+                anchor->position.distanceTo(uav->position) <= gatheringRange) {
+                group.push_back(uav);
+            }
+        }
+        if (group.size() > best.size()) {
+            best = std::move(group);
+        }
+    }
+    if (best.size() < 2) return {};
+    // Require pairwise compatibility, not only closeness to the seed.
+    std::vector<UAVSnapshot> members;
+    for (const auto* uav : best) {
+        const bool compatible = std::all_of(members.begin(), members.end(),
+            [uav](const UAVSnapshot& included) {
+                return included.target.distanceTo(uav->target) <= commonWaypointTolerance;
+            });
+        if (compatible) members.push_back(*uav);
+    }
+    return members.size() >= 2 ? members : std::vector<UAVSnapshot>{};
 }
 
 }
@@ -150,6 +171,7 @@ void NavigationService::configureFromScenario(const Scenario& scenario) {
     formationHeading_.reset();
     formationLeaderId_ = -1;
     previousFormation_ = FormationType::None;
+    lastFormationStatus_ = {};
     collision_.reset();
     for (const auto& spec : scenario.uavs) {
         collision_.setMotionLimits(spec.id,
@@ -212,6 +234,11 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
         throw std::invalid_argument("Formation steering step must be positive and finite");
     }
     std::vector<SteeringCommand> commands;
+    lastFormationStatus_ = {};
+    lastFormationStatus_.selected = world.formation;
+    lastFormationStatus_.reason = !world.running ? "Simulation is paused" :
+        world.formation == FormationType::None ? "No formation selected" :
+        "No eligible shared navigation leg";
 
     if (!world.running || world.uavs.empty()) {
         return commands;
@@ -221,17 +248,24 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
     std::vector<FormationTarget> formationTargets;
     const UAVSnapshot* leader = nullptr;
 
-    // Only apply a formation in a configured scenario when the mission
-    // destinations can actually fit the chosen formation footprint.
-    const bool useFormation = world.formation != FormationType::None &&
-        (!replanner_ || missionGoalsSupportFormation(world));
-    if (useFormation) {
-        for (const auto& uav : world.uavs) {
-            if (canReceiveSteering(uav) && !uav.relayAssignedUavId.has_value()) {
-                formationWorld.uavs.push_back(uav);
+    // The runtime can use a selected formation only if two or more aircraft
+    // share the current route leg. An active communications relay is never
+    // counted in the group, but remains in the collision-avoidance world.
+    if (world.formation != FormationType::None) {
+        if (replanner_) {
+            formationWorld.uavs = selectSharedFormationMembers(world);
+        } else {
+            // Unconfigured service tests and interactive steering preserve
+            // the existing behavior, without forcing mission assumptions.
+            for (const auto& uav : world.uavs) {
+                if (canReceiveSteering(uav) && !uav.relayAssignedUavId.has_value())
+                    formationWorld.uavs.push_back(uav);
             }
         }
-
+    }
+    const bool useFormation = world.formation != FormationType::None &&
+        formationWorld.uavs.size() >= 2;
+    if (useFormation) {
         if (formationWorld.uavs.size() >= 2) {
             const auto first = std::min_element(
                 formationWorld.uavs.begin(),
@@ -306,6 +340,7 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
         }
     }
 
+    std::vector<int> activeFormationFollowers;
     for (const auto& uav : world.uavs) {
         if (!canReceiveSteering(uav) || uav.plannedPath.empty()) {
             continue;
@@ -349,9 +384,20 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
         const SteeringCommand command = collision_.calculate(uav, world, blended, dt);
         if (formationControl || command.avoidanceActive) {
             commands.push_back(command);
+            if (formationControl && !command.avoidanceActive)
+                activeFormationFollowers.push_back(uav.id);
         }
     }
 
+    if (!activeFormationFollowers.empty() && leader) {
+        lastFormationStatus_.applied = world.formation;
+        lastFormationStatus_.members.push_back(leader->id);
+        for (const int id : activeFormationFollowers)
+            lastFormationStatus_.members.push_back(id);
+        lastFormationStatus_.reason = "Active shared-route formation";
+    } else if (useFormation) {
+        lastFormationStatus_.reason = "No unobstructed follower formation command";
+    }
     return commands;
 }
 

@@ -1,6 +1,7 @@
 #include "navigation/NavigationService.h"
 
 #include <cmath>
+#include <algorithm>
 #include <iostream>
 #include <stdexcept>
 #include <vector>
@@ -251,6 +252,77 @@ void testIndependentMissionsDoNotBecomePermanentFormationSlots() {
           "Compatible missions still receive circle slot tracking");
 }
 
+void testSharedCircleGroupsRelayAndReleases() {
+    Scenario scenario;
+    scenario.map = {1400.0, 1300.0, 10.0};
+    scenario.base.position = {50.0, 50.0};
+    scenario.formation = FormationType::Circle;
+    NavigationService navigation;
+    navigation.configureFromScenario(scenario);
+
+    WorldSnapshot world;
+    world.running = true;
+    world.map = scenario.map;
+    world.formation = FormationType::Circle;
+    constexpr double pi = 3.14159265358979323846;
+    const double radius = 70.0 / (2.0 * std::sin(pi / 5.0));
+    const Vec2 center{400.0 - radius, 400.0};
+    for (int id = 1; id <= 5; ++id) {
+        const double angle = 2.0 * pi * static_cast<double>(id - 1) / 5.0;
+        auto uav = makeUav(id, UAVType::Recon,
+            {center.x + radius * std::cos(angle), center.y + radius * std::sin(angle)},
+            22.0, 300.0);
+        uav.flightMode = FlightMode::FollowingRoute;
+        uav.target = {1050.0, 400.0};
+        uav.plannedPath = {uav.target};
+        world.uavs.push_back(uav);
+    }
+    auto assignedRelay = makeUav(6, UAVType::Relay, {350.0, 600.0}, 20.0, 300.0);
+    assignedRelay.flightMode = FlightMode::FollowingRoute;
+    assignedRelay.target = {1200.0, 1200.0};
+    assignedRelay.plannedPath = {assignedRelay.target};
+    assignedRelay.relayAssignedUavId = 77;
+    world.uavs.push_back(assignedRelay);
+
+    const auto east = navigation.computeSteering(world, 0.05);
+    const auto active = navigation.lastFormationStatus();
+    check(active.selected == FormationType::Circle &&
+          active.applied == FormationType::Circle && active.members.size() == 5,
+          "Shared-leg 5-UAV Circle is active despite far-away assigned Relay target");
+    check(findCommand(east, 2) != nullptr &&
+          findCommand(east, 3) != nullptr &&
+          findCommand(east, 4) != nullptr &&
+          findCommand(east, 5) != nullptr,
+          "Circle follower commands are actually emitted");
+    check(std::find(active.members.begin(), active.members.end(), 6) == active.members.end(),
+          "Assigned Relay is excluded from Circle group");
+
+    for (int id = 1; id <= 5; ++id) {
+        world.uavs[static_cast<std::size_t>(id - 1)].target = {720.0, 1100.0};
+        world.uavs[static_cast<std::size_t>(id - 1)].plannedPath = {{720.0, 1100.0}};
+    }
+    const auto north = navigation.computeSteering(world, 0.05);
+    check(navigation.lastFormationStatus().applied == FormationType::Circle &&
+          findCommand(north, 2) != nullptr,
+          "Circle survives a shared 90-degree turn");
+
+    const Vec2 destinations[5] = {
+        {1150.0, 990.0}, {1010.0, 1100.0}, {850.0, 1100.0},
+        {630.0, 1130.0}, {500.0, 990.0}
+    };
+    for (int id = 1; id <= 5; ++id) {
+        auto& member = world.uavs[static_cast<std::size_t>(id - 1)];
+        member.target = destinations[id - 1];
+        member.plannedPath = {member.target};
+    }
+    navigation.computeSteering(world, 0.05);
+    const auto released = navigation.lastFormationStatus();
+    check(released.selected == FormationType::Circle &&
+          released.applied == FormationType::None && released.members.empty(),
+          "Followers release to their individual missions after shared leg");
+    check(!released.reason.empty(), "Navigation publishes inactive-formation reason");
+}
+
 int main() {
     try {
         NavigationService navigation;
@@ -443,6 +515,7 @@ int main() {
         testFormationLeaderRespectsSlowestMember();
         testCircleFormationStability();
         testIndependentMissionsDoNotBecomePermanentFormationSlots();
+        testSharedCircleGroupsRelayAndReleases();
         testVFormationStableHeadingAndCornerSlew();
 
         std::cout << "NavigationService tests passed\n";
