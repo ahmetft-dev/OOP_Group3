@@ -20,6 +20,7 @@ public:
 
     bool isRunning() const noexcept;
     WorldSnapshot getSnapshot() const;
+    const FormationStatus& formationStatus() const noexcept;
 
     void setTarget(int uavId, Vec2 target);
     void addThreat(const ThreatZone& threat);
