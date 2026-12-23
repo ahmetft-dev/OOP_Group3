@@ -47,6 +47,12 @@ private:
     std::optional<double> formationHeading_;
     int formationLeaderId_ = -1;
     FormationType previousFormation_ = FormationType::None;
+    struct FormationGoal {
+        int id;
+        Vec2 target;
+    };
+    std::vector<FormationGoal> previousActiveFormationGoals_;
+    std::vector<FormationGoal> releasedIndividualGoals_;
     FormationStatus lastFormationStatus_;
     CommNetworkGraph communications_;
     RelayCoordinator relay_;

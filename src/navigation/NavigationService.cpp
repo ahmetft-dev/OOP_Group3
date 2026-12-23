@@ -190,13 +190,16 @@ bool corridorCompatible(const UAVSnapshot& a, const UAVSnapshot& b,
     return true;
 }
 
-std::vector<UAVSnapshot> selectSharedFormationMembers(const WorldSnapshot& world) {
+std::vector<UAVSnapshot> selectSharedFormationMembers(
+    const WorldSnapshot& world, const std::vector<int>& excludedIds) {
     struct Candidate {
         const UAVSnapshot* uav;
         RouteTrace route;
     };
     std::vector<Candidate> eligible;
     for (const auto& uav : world.uavs) {
+        if (std::find(excludedIds.begin(), excludedIds.end(), uav.id) != excludedIds.end())
+            continue;
         if (!canReceiveSteering(uav) || uav.relayAssignedUavId.has_value() ||
             uav.plannedPath.empty() || !std::isfinite(uav.target.x) ||
             !std::isfinite(uav.target.y)) continue;
@@ -247,6 +250,8 @@ void NavigationService::configureFromScenario(const Scenario& scenario) {
     formationLeaderId_ = -1;
     previousFormation_ = FormationType::None;
     lastFormationStatus_ = {};
+    previousActiveFormationGoals_.clear();
+    releasedIndividualGoals_.clear();
     collision_.reset();
     for (const auto& spec : scenario.uavs) {
         collision_.setMotionLimits(spec.id,
@@ -309,6 +314,62 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
         throw std::invalid_argument("Formation steering step must be positive and finite");
     }
     std::vector<SteeringCommand> commands;
+    // Mission release is authoritative: a momentary shared-looking A* grid
+    // corridor must not reassemble aircraft just sent to distinct goals.
+    // Remember the missions of *actual* previous Circle members. A group with
+    // different targets from the outset remains eligible for genuine corridor
+    // detection; only a mission reassignment that splits an active group
+    // initiates a release lock.
+    if (world.running && !world.uavs.empty()) {
+        if (world.formation == FormationType::None) {
+            previousActiveFormationGoals_.clear();
+            releasedIndividualGoals_.clear();
+        } else {
+            // Re-arm an aircraft when it receives a genuinely new mission,
+            // or disappears from the current world (e.g. scenario reset).
+            releasedIndividualGoals_.erase(
+                std::remove_if(releasedIndividualGoals_.begin(),
+                               releasedIndividualGoals_.end(),
+                    [&world](const FormationGoal& locked) {
+                        const auto it = std::find_if(world.uavs.begin(), world.uavs.end(),
+                            [&locked](const UAVSnapshot& u) { return u.id == locked.id; });
+                        return it == world.uavs.end() ||
+                               it->target.distanceTo(locked.target) > 1e-6;
+                    }),
+                releasedIndividualGoals_.end());
+
+            if (previousActiveFormationGoals_.size() >= 2) {
+                std::vector<const UAVSnapshot*> members;
+                bool reassigned = false;
+                for (const FormationGoal& previous : previousActiveFormationGoals_) {
+                    const auto it = std::find_if(world.uavs.begin(), world.uavs.end(),
+                        [&previous](const UAVSnapshot& u) { return u.id == previous.id; });
+                    if (it != world.uavs.end()) {
+                        members.push_back(&*it);
+                        if (it->target.distanceTo(previous.target) > 1e-6)
+                            reassigned = true;
+                    }
+                }
+                bool divergentGoals = false;
+                for (std::size_t i = 0; i < members.size(); ++i) {
+                    for (std::size_t j = i + 1; j < members.size(); ++j) {
+                        if (members[i]->target.distanceTo(members[j]->target) > 20.0)
+                            divergentGoals = true;
+                    }
+                }
+                if (reassigned && divergentGoals) {
+                    for (const UAVSnapshot* member : members) {
+                        const auto existing = std::find_if(
+                            releasedIndividualGoals_.begin(), releasedIndividualGoals_.end(),
+                            [member](const FormationGoal& g) { return g.id == member->id; });
+                        if (existing == releasedIndividualGoals_.end())
+                            releasedIndividualGoals_.push_back({member->id, member->target});
+                    }
+                }
+            }
+            previousActiveFormationGoals_.clear();
+        }
+    }
     lastFormationStatus_ = {};
     lastFormationStatus_.selected = world.formation;
     lastFormationStatus_.reason = !world.running ? "Simulation is paused" :
@@ -328,7 +389,11 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
     // counted in the group, but remains in the collision-avoidance world.
     if (world.formation != FormationType::None) {
         if (replanner_) {
-            formationWorld.uavs = selectSharedFormationMembers(world);
+            std::vector<int> excluded;
+            excluded.reserve(releasedIndividualGoals_.size());
+            for (const FormationGoal& member : releasedIndividualGoals_)
+                excluded.push_back(member.id);
+            formationWorld.uavs = selectSharedFormationMembers(world, excluded);
         } else {
             // Unconfigured service tests and interactive steering preserve
             // the existing behavior, without forcing mission assumptions.
@@ -472,6 +537,22 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
         lastFormationStatus_.reason = "Active shared-route formation";
     } else if (useFormation) {
         lastFormationStatus_.reason = "No unobstructed follower formation command";
+    }
+    // Keep the precise last ACTIVE formation membership, rather than the
+    // world-wide selected Circle mode or eligible candidate IDs. These
+    // reference missions will be compared at the next simulation tick.
+    previousActiveFormationGoals_.clear();
+    if (lastFormationStatus_.applied != FormationType::None) {
+        for (const int id : lastFormationStatus_.members) {
+            const auto member = std::find_if(world.uavs.begin(), world.uavs.end(),
+                [id](const UAVSnapshot& u) { return u.id == id; });
+            if (member != world.uavs.end())
+                previousActiveFormationGoals_.push_back({id, member->target});
+        }
+    }
+    if (lastFormationStatus_.applied == FormationType::None &&
+        !releasedIndividualGoals_.empty() && world.formation != FormationType::None) {
+        lastFormationStatus_.reason = "Released to independent mission targets";
     }
     return commands;
 }
