@@ -111,51 +111,126 @@ bool hasClearSegment(const WorldSnapshot& world, Vec2 start, Vec2 goal) {
 }
 
 
-// A formation is formed from UAVs on the SAME CURRENT navigation leg.
-// Their ultimate missions may differ. Assigned communications relays are
-// excluded before assessing compatibility, but remain visible to avoidance.
-// This is a route-leg contract: the scenario/runtime should publish common
-// waypoints as current targets, then publish distinct destinations at release.
-std::vector<UAVSnapshot> selectSharedFormationMembers(const WorldSnapshot& world) {
-    std::vector<const UAVSnapshot*> eligible;
-    for (const auto& uav : world.uavs) {
-        if (canReceiveSteering(uav) && !uav.relayAssignedUavId.has_value() &&
-            !uav.plannedPath.empty() &&
-            std::isfinite(uav.target.x) && std::isfinite(uav.target.y)) {
-            eligible.push_back(&uav);
+// A shared formation leg may be an identical current target OR a sufficiently
+// long, parallel route corridor. Do not compare the ultimate mission targets:
+// two aircraft can share an eastbound leg and later turn toward different jobs.
+// Assigned relays remain visible to collision avoidance, but not grouping.
+struct RouteTrace {
+    std::vector<Vec2> points;
+    double length = 0.0;
+};
+
+RouteTrace forwardTrace(const UAVSnapshot& uav) {
+    RouteTrace trace;
+    trace.points.push_back(uav.position);
+    for (const Vec2 p : uav.plannedPath) {
+        if (!std::isfinite(p.x) || !std::isfinite(p.y)) return {};
+        const double segment = trace.points.back().distanceTo(p);
+        if (segment <= 1e-6) continue;
+        if (!std::isfinite(segment)) return {};
+        trace.length += segment;
+        trace.points.push_back(p);
+    }
+    return trace;
+}
+
+Vec2 atDistance(const RouteTrace& trace, double distance) {
+    double walked = 0.0;
+    for (std::size_t i = 1; i < trace.points.size(); ++i) {
+        const Vec2 delta = trace.points[i] - trace.points[i-1];
+        const double length = delta.length();
+        if (walked + length >= distance) {
+            return trace.points[i-1] + delta * ((distance - walked) / length);
         }
+        walked += length;
+    }
+    return trace.points.back();
+}
+
+bool corridorCompatible(const UAVSnapshot& a, const UAVSnapshot& b,
+                        const RouteTrace& pathA, const RouteTrace& pathB) {
+    // Keep the proven Phase 1 rule. Close, shared target legs still group even
+    // if the A* approach geometry differs near a waypoint or during a turn.
+    constexpr double identicalTargetTolerance = 20.0;
+    if (a.target.distanceTo(b.target) <= identicalTargetTolerance) return true;
+
+    // Different final goals need evidence of an actual shared planned LEG:
+    // each route must contain at least one intermediate waypoint ahead of its
+    // final destination. Two long direct-to-goal rays may look parallel for
+    // 160 units even after the shared mission was explicitly released. Those
+    // are independent missions, not a formation contract. A missed corridor
+    // is safer than accidentally re-forming a released group.
+    if (pathA.points.size() < 3 || pathB.points.size() < 3) return false;
+
+    // Given a genuine upcoming leg, require at least 160 units of matched
+    // corridor geometry and heading, not a transient common bearing.
+    constexpr double corridorLength = 160.0;
+    constexpr double lateralDriftTolerance = 25.0;
+    constexpr double minHeadingAgreement = 0.94; // about 20 degrees
+    if (pathA.length + 1e-6 < corridorLength ||
+        pathB.length + 1e-6 < corridorLength) return false;
+
+    const Vec2 initialOffset = a.position - b.position;
+    Vec2 previousA = a.position;
+    Vec2 previousB = b.position;
+    for (const double s : {40.0, 80.0, 120.0, 160.0}) {
+        const Vec2 nextA = atDistance(pathA, s);
+        const Vec2 nextB = atDistance(pathB, s);
+        if (((nextA - nextB) - initialOffset).length() > lateralDriftTolerance)
+            return false;
+        const Vec2 moveA = nextA - previousA;
+        const Vec2 moveB = nextB - previousB;
+        const double product = moveA.length() * moveB.length();
+        if (product <= 1e-9 ||
+            (moveA.x * moveB.x + moveA.y * moveB.y) / product < minHeadingAgreement)
+            return false;
+        previousA = nextA;
+        previousB = nextB;
+    }
+    return true;
+}
+
+std::vector<UAVSnapshot> selectSharedFormationMembers(const WorldSnapshot& world) {
+    struct Candidate {
+        const UAVSnapshot* uav;
+        RouteTrace route;
+    };
+    std::vector<Candidate> eligible;
+    for (const auto& uav : world.uavs) {
+        if (!canReceiveSteering(uav) || uav.relayAssignedUavId.has_value() ||
+            uav.plannedPath.empty() || !std::isfinite(uav.target.x) ||
+            !std::isfinite(uav.target.y)) continue;
+        auto trace = forwardTrace(uav);
+        if (trace.points.size() > 1) eligible.push_back({&uav, std::move(trace)});
     }
     std::sort(eligible.begin(), eligible.end(),
-        [](const UAVSnapshot* a, const UAVSnapshot* b) { return a->id < b->id; });
-
-    // A common waypoint may differ slightly because of grid resolution.
-    constexpr double commonWaypointTolerance = 20.0;
-    // Do not involuntarily assemble far-away aircraft into a formation.
+        [](const Candidate& a, const Candidate& b) { return a.uav->id < b.uav->id; });
     const double gatheringRange = world.formation == FormationType::Circle ? 240.0 : 260.0;
-    std::vector<const UAVSnapshot*> best;
-    for (const auto* anchor : eligible) {
-        std::vector<const UAVSnapshot*> group;
-        for (const auto* uav : eligible) {
-            if (anchor->target.distanceTo(uav->target) <= commonWaypointTolerance &&
-                anchor->position.distanceTo(uav->position) <= gatheringRange) {
-                group.push_back(uav);
+
+    // Choose the largest mutually compatible group; never connect two aircraft
+    // solely because each one happens to be close to a third anchor.
+    std::vector<const Candidate*> best;
+    for (const auto& seed : eligible) {
+        std::vector<const Candidate*> group{&seed};
+        for (const auto& c : eligible) {
+            if (c.uav->id == seed.uav->id) continue;
+            bool compatible = true;
+            for (const auto* member : group) {
+                if (member->uav->position.distanceTo(c.uav->position) > gatheringRange ||
+                    !corridorCompatible(*member->uav, *c.uav, member->route, c.route)) {
+                    compatible = false;
+                    break;
+                }
             }
+            if (compatible) group.push_back(&c);
         }
-        if (group.size() > best.size()) {
-            best = std::move(group);
-        }
+        if (group.size() > best.size()) best = std::move(group);
     }
     if (best.size() < 2) return {};
-    // Require pairwise compatibility, not only closeness to the seed.
-    std::vector<UAVSnapshot> members;
-    for (const auto* uav : best) {
-        const bool compatible = std::all_of(members.begin(), members.end(),
-            [uav](const UAVSnapshot& included) {
-                return included.target.distanceTo(uav->target) <= commonWaypointTolerance;
-            });
-        if (compatible) members.push_back(*uav);
-    }
-    return members.size() >= 2 ? members : std::vector<UAVSnapshot>{};
+    std::vector<UAVSnapshot> result;
+    result.reserve(best.size());
+    for (const auto* item : best) result.push_back(*item->uav);
+    return result;
 }
 
 }
