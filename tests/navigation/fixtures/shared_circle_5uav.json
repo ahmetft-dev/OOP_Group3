@@ -1,0 +1,93 @@
+{
+  "version": 1,
+  "map": {
+    "width": 1400.0,
+    "height": 1300.0,
+    "cell_size": 10.0
+  },
+  "base": {
+    "position": {
+      "x": 50.0,
+      "y": 50.0
+    },
+    "comm_range": 2000.0
+  },
+  "uavs": [
+    {
+      "id": 1,
+      "type": "Recon",
+      "position": {
+        "x": 400.0,
+        "y": 400.0
+      },
+      "max_speed": 22.0,
+      "battery_pct": 100.0,
+      "comm_range": 2000.0,
+      "target": {
+        "x": 1050.0,
+        "y": 400.0
+      }
+    },
+    {
+      "id": 2,
+      "type": "Recon",
+      "position": {
+        "x": 358.8550323395269,
+        "y": 456.6311896062463
+      },
+      "max_speed": 22.0,
+      "battery_pct": 100.0,
+      "comm_range": 2000.0,
+      "target": {
+        "x": 1050.0,
+        "y": 400.0
+      }
+    },
+    {
+      "id": 3,
+      "type": "Recon",
+      "position": {
+        "x": 292.2810761988661,
+        "y": 435.0
+      },
+      "max_speed": 22.0,
+      "battery_pct": 100.0,
+      "comm_range": 2000.0,
+      "target": {
+        "x": 1050.0,
+        "y": 400.0
+      }
+    },
+    {
+      "id": 4,
+      "type": "Recon",
+      "position": {
+        "x": 292.2810761988661,
+        "y": 365.0
+      },
+      "max_speed": 22.0,
+      "battery_pct": 100.0,
+      "comm_range": 2000.0,
+      "target": {
+        "x": 1050.0,
+        "y": 400.0
+      }
+    },
+    {
+      "id": 5,
+      "type": "Recon",
+      "position": {
+        "x": 358.8550323395269,
+        "y": 343.3688103937537
+      },
+      "max_speed": 22.0,
+      "battery_pct": 100.0,
+      "comm_range": 2000.0,
+      "target": {
+        "x": 1050.0,
+        "y": 400.0
+      }
+    }
+  ],
+  "formation": "Circle"
+}
