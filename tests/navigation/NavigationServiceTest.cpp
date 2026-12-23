@@ -323,6 +323,134 @@ void testSharedCircleGroupsRelayAndReleases() {
     check(!released.reason.empty(), "Navigation publishes inactive-formation reason");
 }
 
+void testOverlappingCorridorsWithDistinctDestinations() {
+    Scenario scenario;
+    scenario.map = {1500.0, 1400.0, 10.0};
+    scenario.base.position = {50.0, 50.0};
+    scenario.formation = FormationType::Circle;
+    NavigationService navigation;
+    navigation.configureFromScenario(scenario);
+
+    WorldSnapshot world;
+    world.running = true;
+    world.map = scenario.map;
+    world.formation = FormationType::Circle;
+
+    auto a = makeUav(1, UAVType::Recon, {450.0, 500.0}, 22.0, 500.0);
+    a.flightMode = FlightMode::FollowingRoute;
+    a.target = {1300.0, 1100.0};
+    a.plannedPath = {a.position, {850.0, 500.0}, {850.0, 1050.0}, a.target};
+    a.velocity = {12.0, 0.0};
+    auto b = makeUav(2, UAVType::Cargo, {380.0, 500.0}, 22.0, 500.0);
+    b.flightMode = FlightMode::FollowingRoute;
+    b.target = {1250.0, 150.0};
+    b.plannedPath = {b.position, {780.0, 500.0}, {780.0, 180.0}, b.target};
+    b.velocity = {12.0, 0.0};
+
+    auto relay = makeUav(3, UAVType::Relay, {400.0, 750.0}, 22.0, 500.0);
+    relay.flightMode = FlightMode::FollowingRoute;
+    relay.target = {850.0, 520.0};
+    relay.plannedPath = {relay.target};
+    relay.relayAssignedUavId = 99;
+    world.uavs = {a, b, relay};
+
+    const auto together = navigation.computeSteering(world, 0.05);
+    const auto status = navigation.lastFormationStatus();
+    check(status.applied == FormationType::Circle && status.members.size() == 2 &&
+          findCommand(together, 2) != nullptr,
+          "Parallel shared corridor groups aircraft with distinct final goals");
+    check(std::find(status.members.begin(), status.members.end(), 3) == status.members.end(),
+          "Active communications Relay does not join or break corridor group");
+
+    // A shared eastbound corridor ends as each aircraft takes a different turn.
+    world.uavs[0].position = {820.0, 500.0};
+    world.uavs[0].plannedPath = {world.uavs[0].position, {840.0, 500.0},
+                                  {840.0, 1000.0}, world.uavs[0].target};
+    world.uavs[1].position = {750.0, 500.0};
+    world.uavs[1].plannedPath = {world.uavs[1].position, {770.0, 500.0},
+                                  {770.0, 180.0}, world.uavs[1].target};
+    navigation.computeSteering(world, 0.05);
+    const auto separated = navigation.lastFormationStatus();
+    check(separated.applied == FormationType::None && separated.members.empty(),
+          "Divergent turns release the shared corridor before an incorrect formation chase");
+
+    // Similar initial heading alone is not sufficient; the routes must agree
+    // for the entire lookahead corridor.
+    world.uavs[0].position = a.position;
+    world.uavs[0].plannedPath = {a.position, {500.0, 500.0},
+                                  {500.0, 850.0}, a.target};
+    world.uavs[1].position = b.position;
+    world.uavs[1].plannedPath = {b.position, {430.0, 500.0},
+                                  {430.0, 180.0}, b.target};
+    navigation.computeSteering(world, 0.05);
+    check(navigation.lastFormationStatus().applied == FormationType::None,
+          "A common 50-unit prefix is too short to force a formation");
+
+    // Two unrelated distant objectives might produce nearly parallel rays.
+    // Do not silently recreate a Circle after their shared-leg release.
+    world.uavs[0].position = {450.0, 500.0};
+    world.uavs[1].position = {380.0, 500.0};
+    world.uavs[0].target = {1300.0, 900.0};
+    world.uavs[1].target = {1250.0, 850.0};
+    world.uavs[0].plannedPath = {world.uavs[0].target};
+    world.uavs[1].plannedPath = {world.uavs[1].target};
+    navigation.computeSteering(world, 0.05);
+    check(navigation.lastFormationStatus().applied == FormationType::None,
+          "Direct-to-goal bearings cannot re-form already-independent missions");
+}
+
+void testMissionSplitCannotReassembleOnParallelAStarSegments() {
+    Scenario scenario;
+    scenario.map = {1500.0, 1400.0, 10.0};
+    scenario.base.position = {50.0, 50.0};
+    scenario.formation = FormationType::Circle;
+    NavigationService navigation;
+    navigation.configureFromScenario(scenario);
+
+    WorldSnapshot world;
+    world.running = true;
+    world.map = scenario.map;
+    world.formation = FormationType::Circle;
+    auto lead = makeUav(1, UAVType::Recon, {500.0, 500.0}, 22.0, 500.0);
+    lead.flightMode = FlightMode::FollowingRoute;
+    lead.target = {1000.0, 500.0};
+    lead.plannedPath = {lead.target};
+    lead.velocity = {12.0, 0.0};
+    auto follower = makeUav(2, UAVType::Cargo, {430.0, 500.0}, 22.0, 500.0);
+    follower.flightMode = FlightMode::FollowingRoute;
+    follower.target = lead.target;
+    follower.plannedPath = {follower.target};
+    follower.velocity = {12.0, 0.0};
+    world.uavs = {lead, follower};
+    navigation.computeSteering(world, 0.05);
+    check(navigation.lastFormationStatus().applied == FormationType::Circle,
+          "Common mission has an active Circle before the split");
+
+    // Distinct destinations can still generate long matched first A* legs.
+    // Geometry alone must not countermand the explicit mission split.
+    world.uavs[0].target = {1300.0, 1100.0};
+    world.uavs[0].plannedPath = {world.uavs[0].position, {900.0, 500.0},
+                                  {900.0, 1050.0}, world.uavs[0].target};
+    world.uavs[1].target = {1250.0, 150.0};
+    world.uavs[1].plannedPath = {world.uavs[1].position, {830.0, 500.0},
+                                  {830.0, 180.0}, world.uavs[1].target};
+    navigation.computeSteering(world, 0.05);
+    check(navigation.lastFormationStatus().applied == FormationType::None,
+          "Split missions take precedence over an overlapping A* corridor");
+    navigation.computeSteering(world, 0.05);
+    check(navigation.lastFormationStatus().applied == FormationType::None &&
+          navigation.lastFormationStatus().reason.find("independent") != std::string::npos,
+          "Released missions remain independent in later frames");
+
+    // An explicit formation mode cycle is an intentional user re-arm.
+    world.formation = FormationType::None;
+    navigation.computeSteering(world, 0.05);
+    world.formation = FormationType::Circle;
+    navigation.computeSteering(world, 0.05);
+    check(navigation.lastFormationStatus().applied == FormationType::Circle,
+          "Explicit formation mode re-selection permits a new shared corridor");
+}
+
 int main() {
     try {
         NavigationService navigation;
@@ -516,6 +644,8 @@ int main() {
         testCircleFormationStability();
         testIndependentMissionsDoNotBecomePermanentFormationSlots();
         testSharedCircleGroupsRelayAndReleases();
+        testOverlappingCorridorsWithDistinctDestinations();
+        testMissionSplitCannotReassembleOnParallelAStarSegments();
         testVFormationStableHeadingAndCornerSlew();
 
         std::cout << "NavigationService tests passed\n";

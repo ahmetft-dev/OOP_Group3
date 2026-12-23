@@ -57,6 +57,7 @@ struct Result {
     int circleEastTicks = 0;
     int circleNorthTicks = 0;
     int releasedTicks = 0;
+    int postReleaseCircleTicks = 0;
     int completed = 0;
     double turnDegrees = 0.0;
     std::array<double, 5> firstGoalTime{};
@@ -107,6 +108,8 @@ Result execute(const std::string& csvPath) {
         }
         if (phase == 2 && status.selected == FormationType::Circle &&
             status.applied == FormationType::None) ++r.releasedTicks;
+        if (phase == 2 && status.applied == FormationType::Circle)
+            ++r.postReleaseCircleTicks;
         for (std::size_t i = 0; i < world.uavs.size(); ++i) {
             const auto& a = world.uavs[i];
             if (csv.good()) csv << world.simTimeSec << ',' << a.id << ','
@@ -152,7 +155,8 @@ int main(int argc, char** argv) {
                   << "circleTicks=" << r.circleTicks
                   << " eastTicks=" << r.circleEastTicks
                   << " northTicks=" << r.circleNorthTicks
-                  << " releasedTicks=" << r.releasedTicks << "\n"
+                  << " releasedTicks=" << r.releasedTicks
+                  << " postReleaseCircleTicks=" << r.postReleaseCircleTicks << "\n"
                   << "leaderTurnDegrees=" << r.turnDegrees << "\n"
                   << "completed=" << r.completed << "/5\n";
         for (std::size_t i = 0; i < r.firstGoalTime.size(); ++i)
@@ -162,6 +166,8 @@ int main(int argc, char** argv) {
         require(r.circleNorthTicks >= 20, "Circle not active through the corner");
         require(r.turnDegrees >= 60.0, "Leader did not execute the expected 90-degree turn");
         require(r.releasedTicks >= 20, "Circle was not released for independent missions");
+        require(r.postReleaseCircleTicks == 0,
+                "Circle reactivated after divergent individual missions were assigned");
         require(r.completed == 5, "Not all five missions reached Completed");
         for (const double t : r.firstGoalTime) require(t >= 0.0, "Individual mission goal was not reached");
         std::cout << "PASS: 5/5, active Circle, 90-degree turn, safe release\n";
