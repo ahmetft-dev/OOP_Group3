@@ -355,6 +355,67 @@ void testReplacingRoutePreservesSpeed() {
           "The replacement route should stop only at its goal");
 }
 
+void testAvoidanceCrossesNextLeg() {
+    const auto fly = [](bool blocked, bool shared) {
+        TestUAV uav(exampleSpec());
+        uav.setPlannedPath({{10.0, 19.7}, {50.0, 31.7}});
+        uav.setVelocity({10.0, 0.0});
+        uav.updateWithSteering(0.15, {10.0, 0.0}, true, [blocked](Vec2, Vec2 end) {
+            return !blocked || end.y < 30.0;
+        }, shared);
+        const auto u = uav.getSnapshot();
+        check(near(u.position.x, 11.5), "Rejoining a leg must not apply movement twice.");
+        return u.plannedPath.size();
+    };
+    check(fly(false, false) == 1, "An independent flight can rejoin the crossed outbound leg.");
+    check(fly(true, false) == 2, "A blocked connection must keep the waypoint.");
+    check(fly(false, true) == 2, "A shared mission must retain its coordinated waypoints.");
+}
+
+void testSteeringNearTangent() {
+    auto spec = exampleSpec();
+    spec.position = {714.779, 295.063};
+    spec.maxSpeed = 42.0;
+    TestUAV uav(spec);
+    const auto cruise = [](double angle) { return Vec2{std::cos(angle), std::sin(angle)} * 42.0; };
+    uav.setVelocity(cruise(0.873));
+    uav.updateWithSteering(0.05, cruise(0.877), true, [](Vec2, Vec2 end) {
+        return end.distanceTo({690.0, 340.0}) > 48.0;
+    });
+    const auto u = uav.getSnapshot();
+    check(near(u.headingRad, 0.873) && near(u.speed, 39.0),
+          "Keep the safe heading and brake when a slight turn consumes the remaining stopping room.");
+}
+
+void testAvoidanceReleaseBeforeCorner() {
+    for (double dt : {0.05, 0.025}) {
+        auto spec = exampleSpec();
+        spec.maxSpeed = 50.0;
+        spec.position = {537.58735796, 222.41264204};
+        TestUAV uav(spec);
+        const Vec2 direction = Vec2{1.0, -1.0}.normalized();
+        const Vec2 goal{590.0, 190.0};
+        uav.setPlannedPath({{550.0, 210.0}, {570.0, 210.0}, goal});
+        uav.setVelocity(direction * 37.159324463);
+        auto previous = uav.getSnapshot();
+        for (int i = 0; i < 300 && previous.flightMode != FlightMode::Completed; ++i) {
+            if (i * dt < 0.15) {
+                uav.updateWithSteering(dt, direction * spec.maxSpeed, true, {});
+            } else {
+                uav.updateAlongPath(dt);
+            }
+            const auto next = uav.getSnapshot();
+            check(std::abs(next.speed - previous.speed) <= spec.maxAcceleration * dt + 1e-7,
+                  "Releasing avoidance near a waypoint must not dump the remaining speed.");
+            check(std::abs(std::remainder(next.headingRad - previous.headingRad, 2 * pi)) <=
+                  spec.maxTurnRateRadPerSec * dt + 1e-7, "The corner must respect the heading rate.");
+            previous = next;
+        }
+        check(previous.position.distanceTo(goal) == 0.0 && previous.speed == 0.0 && !previous.landedAtBase,
+              "An ordinary mission should finish at its goal without claiming a landing.");
+    }
+}
+
 void testFlightBehaviorMotionRequests() {
     const PatrolBehavior patrol;
     const EvadeBehavior evade;
@@ -390,5 +451,8 @@ int main() {
     testWaypointSteeringUsesTighterClearTurn();
     testSharpSteeringReducesSpeed();
     testReplacingRoutePreservesSpeed();
+    testAvoidanceReleaseBeforeCorner();
+    testSteeringNearTangent();
+    testAvoidanceCrossesNextLeg();
     testFlightBehaviorMotionRequests();
 }

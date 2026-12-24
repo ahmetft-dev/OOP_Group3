@@ -72,6 +72,35 @@ double brakingSpeed(double distance, double acceleration) {
     return std::sqrt(acceleration) * std::sqrt(distance) * std::sqrt(2.0);
 }
 
+// Called only when the far end of the look-ahead segment is blocked.
+double clearDistance(Vec2 start, Vec2 direction, double far, const UAV::MovementCheck& allowsMovement) {
+    double near = 0.0;
+    for (int i = 0; i < 24; ++i) {
+        const double mid = (near + far) * 0.5;
+        if (allowsMovement(start, start + direction * mid)) {
+            near = mid;
+        } else {
+            far = mid;
+        }
+    }
+    return near;
+}
+
+// Rejoin only a leg the actual movement intersected, never its extension.
+bool crossesLeg(Vec2 from, Vec2 to, Vec2 entry, Vec2 exit) {
+    const auto cross = [](Vec2 a, Vec2 b) { return a.x * b.y - a.y * b.x; };
+    const Vec2 movement = to - from;
+    const Vec2 leg = exit - entry;
+    const double determinant = cross(movement, leg);
+    const double forward = movement.x * leg.x + movement.y * leg.y;
+    if (determinant == 0.0 || forward <= 0.0) {
+        return false;
+    }
+    const double alongMovement = cross(entry - from, leg) / determinant;
+    const double alongLeg = cross(entry - from, movement) / determinant;
+    return alongMovement > 0.0 && alongMovement <= 1.0 && alongLeg > 0.0 && alongLeg < 1.0;
+}
+
 std::size_t followingWaypoint(const std::vector<Vec2>& waypoints, std::size_t index) {
     const Vec2 point = waypoints[index++];
     while (index < waypoints.size() && point.distanceTo(waypoints[index]) == 0.0) {
@@ -176,7 +205,8 @@ void UAV::update(double dt) {
     consumeEnergyForStep(dt);
 }
 
-void UAV::stepFlight(double dt, const SteeringCommand* steering, const MovementCheck& allowsMovement) {
+void UAV::stepFlight(double dt, const SteeringCommand* steering, const MovementCheck& allowsMovement,
+                     bool sharedTarget) {
     movementBlocked = false;
     const bool returningHome = flightState.hasReturnOrder();
     const SteeringCommand* request = returningHome || flightState.acceptsSteering() ? steering : nullptr;
@@ -185,7 +215,8 @@ void UAV::stepFlight(double dt, const SteeringCommand* steering, const MovementC
     if (motion.kind == FlightMotionKind::FollowRoute) {
         updateAlongPath(dt, allowsMovement);
     } else {
-        updateWithSteering(dt, motion.desiredVelocity, motion.kind == FlightMotionKind::Evade, allowsMovement);
+        updateWithSteering(dt, motion.desiredVelocity, motion.kind == FlightMotionKind::Evade,
+                           allowsMovement, sharedTarget);
     }
 }
 
@@ -412,9 +443,31 @@ double UAV::advanceRoute(RouteMotion& motion, const std::vector<Vec2>& waypoints
         const double arrivalSpeed = corner->arrivalSpeed;
         const Vec2 destination = corner->turn ? corner->turn->entry : waypoint;
         const double remainingDistance = position.distanceTo(destination);
-        const WaypointStep step = advanceToWaypoint(
+        WaypointStep step = advanceToWaypoint(
             remainingDistance, pathVelocity.length(), speedLimit, maxAcceleration, remainingTime, arrivalSpeed);
         if (!std::isfinite(step.elapsed)) {
+            break;
+        }
+        // Steering may have moved the UAV off the planned polyline. The
+        // segment back to the next waypoint can now cut through an obstacle.
+        const double lookAhead = std::min(remainingDistance,
+            step.travel.distance + stoppingDistance(step.travel.speed, maxAcceleration));
+        if (allowsMovement && lookAhead > 0.0 &&
+            !allowsMovement(position, position + direction * lookAhead)) {
+            const double clear = clearDistance(position, direction, lookAhead, allowsMovement);
+            step = advanceToWaypoint(std::max(0.0, clear - 1e-5), pathVelocity.length(),
+                                     speedLimit, maxAcceleration, remainingTime);
+            const Vec2 stop = position + direction * step.travel.distance;
+            if (!allowsMovement(position, stop)) {
+                pathVelocity = {};
+                blocked = true;
+            } else {
+                position = stop;
+                pathVelocity = direction * step.travel.speed;
+                spendTime(step.elapsed);
+                blocked = step.arrived;
+            }
+            corner.reset();
             break;
         }
         const Vec2 nextPosition = step.arrived ? destination :
@@ -446,7 +499,8 @@ double UAV::advanceRoute(RouteMotion& motion, const std::vector<Vec2>& waypoints
     return elapsedTotal;
 }
 
-void UAV::updateWithSteering(double dt, Vec2 desiredVelocity, bool avoidanceActive, const MovementCheck& allowsMovement) {
+void UAV::updateWithSteering(double dt, Vec2 desiredVelocity, bool avoidanceActive,
+                             const MovementCheck& allowsMovement, bool sharedTarget) {
     validateTimeStep(dt);
     const Vec2 requested = limitVelocity(desiredVelocity);
     if (!flightState.acceptsSteering()) {
@@ -467,14 +521,24 @@ void UAV::updateWithSteering(double dt, Vec2 desiredVelocity, bool avoidanceActi
     }
 
     const double requestedSpeed = requested.length();
-    if (!avoidanceActive && requestedSpeed > 0.0 && reached < plannedPath.size() &&
+    if (requestedSpeed > 0.0 && reached < plannedPath.size() &&
         followingWaypoint(plannedPath, reached) < plannedPath.size()) {
         const Vec2 offset = plannedPath[reached] - start;
         const double requestedHeading = std::atan2(requested.y, requested.x);
         const double waypointHeading = std::atan2(offset.y, offset.x);
-        if (std::abs(headingDifference(requestedHeading, waypointHeading)) <= headingTolerance &&
+        // An aligned avoidance request can keep the route's braking profile
+        // until the turn starts. Never turn away from an avoidance command.
+        const double straightRoom = routeCorner && routeCorner->turn ?
+            start.distanceTo(routeCorner->turn->entry) : offset.length() * (1.0 - turnTrimRatio);
+        const bool straightStep = std::abs(headingDifference(headingRad, waypointHeading)) <= headingTolerance &&
+            std::max(velocity.length(), requestedSpeed) * dt < straightRoom;
+        if ((!avoidanceActive || straightStep) &&
+            std::abs(headingDifference(requestedHeading, waypointHeading)) <= headingTolerance &&
             (!routeCorner || routeCorner->arrivalSpeed <= requestedSpeed)) {
             followRoute(dt, requestedSpeed, allowsMovement);
+            if (avoidanceActive) {
+                flightState.finishSteering(!plannedPath.empty(), true);
+            }
             return;
         }
     }
@@ -482,10 +546,10 @@ void UAV::updateWithSteering(double dt, Vec2 desiredVelocity, bool avoidanceActi
 
     const double travelTime = poweredTime(dt);
     double arrivalTime = travelTime;
-    const double nextHeading = requestedSpeed > 0.0 ?
+    double nextHeading = requestedSpeed > 0.0 ?
         turnToward(headingRad, std::atan2(requested.y, requested.x), maxTurnRateRadPerSec * travelTime) :
         headingRad;
-    const Vec2 direction = headingDirection(nextHeading);
+    Vec2 direction = headingDirection(nextHeading);
     const double speed = velocity.length();
     // A UAV with a turn-rate limit cannot instantaneously follow a sideways
     // velocity request. Brake before a sharp maneuver rather than maintaining
@@ -499,19 +563,20 @@ void UAV::updateWithSteering(double dt, Vec2 desiredVelocity, bool avoidanceActi
         std::max(0.15, std::cos(std::min(headingError, twoPi * 0.25))) : 1.0;
     double controlledSpeed = requestedSpeed * turnSpeedFactor;
     const double reactionDistance = speed * travelTime;
-    double far = stoppingDistance(std::max(speed, controlledSpeed), maxAcceleration) + reactionDistance;
+    // A small turn near a tangent can put the obstacle *inside* the
+    // stopping distance. Keep the last safe heading while braking instead.
+    const double stopDistance = stoppingDistance(speed, maxAcceleration);
+    if (allowsMovement && speed > 0.0 && nextHeading != headingRad &&
+        !allowsMovement(start, start + direction * stopDistance) &&
+        allowsMovement(start, start + headingDirection(headingRad) * stopDistance)) {
+        nextHeading = headingRad;
+        direction = headingDirection(headingRad);
+        controlledSpeed = 0.0;
+    }
+    const double far = stoppingDistance(std::max(speed, controlledSpeed), maxAcceleration) + reactionDistance;
     if (allowsMovement && controlledSpeed > 0.0 && travelTime > 0.0 &&
         std::isfinite(far) && !allowsMovement(start, start + direction * far)) {
-        double near = 0.0;
-        // Find the clear room along the proposed heading before accelerating into it.
-        for (int i = 0; i < 16; ++i) {
-            const double middle = near + (far - near) * 0.5;
-            if (allowsMovement(start, start + direction * middle)) {
-                near = middle;
-            } else {
-                far = middle;
-            }
-        }
+        const double near = clearDistance(start, direction, far, allowsMovement);
         controlledSpeed = std::min(controlledSpeed,
             brakingSpeed(std::max(0.0, near - reactionDistance), maxAcceleration));
         movementBlocked = near <= 1e-4;
@@ -543,6 +608,14 @@ void UAV::updateWithSteering(double dt, Vec2 desiredVelocity, bool avoidanceActi
     }
     headingRad = nextHeading;
 
+    // Avoid sending a UAV back to a crowded corner after it has already
+    // crossed onto the following leg under an avoidance command.
+    if (avoidanceActive && !sharedTarget && reached + 1 < plannedPath.size() &&
+        crossesLeg(start, getPosition(), plannedPath[reached], plannedPath[reached + 1]) &&
+        getPosition().distanceTo(plannedPath[reached + 1]) > stoppingDistance(velocity.length(), maxAcceleration) &&
+        (!allowsMovement || allowsMovement(getPosition(), plannedPath[reached + 1]))) {
+        ++reached;
+    }
     nextWaypoint = skipReachedWaypoints(reached, getPosition());
     if (!plannedPath.empty() && nextWaypoint == plannedPath.size()) {
         completePath(dt, arrivalTime);
@@ -561,6 +634,7 @@ UAVSnapshot UAV::getSnapshot() const {
     snapshot.speed = velocity.length();
     snapshot.batteryPct = battery.percentage();
     snapshot.flightMode = flightState.mode();
+    snapshot.landedAtBase = flightState.hasReturnedHome();
     snapshot.commStatus = commStatus;
     snapshot.plannedPath.assign(plannedPath.begin() + nextWaypoint, plannedPath.end());
     snapshot.velocity = velocity;
@@ -618,6 +692,16 @@ bool UAV::hasReturnOrder() const noexcept {
 
 bool UAV::acceptsRoute() const noexcept {
     return !flightState.isStopped();
+}
+
+Vec2 UAV::brakingPosition() const noexcept {
+    return getPosition() + velocity.normalized() * stoppingDistance(velocity.length(), maxAcceleration);
+}
+
+Vec2 UAV::transitionWaypoint() const noexcept {
+    // Even if planTurn trims the maximum fraction of the incoming leg,
+    // retain a full stopping distance before the entry to the arc.
+    return getPosition() + (brakingPosition() - getPosition()) * (1.0 / (1.0 - turnTrimRatio));
 }
 
 bool UAV::canCarryVelocityInto(const std::vector<Vec2>& waypoints) const noexcept {
