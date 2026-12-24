@@ -18,14 +18,12 @@ void UAVGraphicsItem::updateFromSnapshot(const GuiUAVSnapshot& s) {
 
     auto modeStr = [](GuiFlightMode m) {
         switch (m) {
-            case GuiFlightMode::Idle:           return "Idle";
-            case GuiFlightMode::FollowingRoute: return "Following Route";
-            case GuiFlightMode::Evading:        return "Evading";
-            case GuiFlightMode::ReturningHome:  return "Returning Home";
-            case GuiFlightMode::Completed:      return "Completed";
-            case GuiFlightMode::Emergency:      return "Emergency";
+            case GuiFlightMode::Moving: return "Moving";
+            case GuiFlightMode::Evading: return "Evading";
+            case GuiFlightMode::ReturningHome: return "Returning Home";
+            case GuiFlightMode::Emergency: return "Emergency";
         }
-        return "Unknown";
+        return "";
     };
     auto commStr = [](GuiCommStatus c) {
         switch (c) {
@@ -36,14 +34,10 @@ void UAVGraphicsItem::updateFromSnapshot(const GuiUAVSnapshot& s) {
         return "";
     };
 
-    const QString altText = s.altitudeIsEstimated
-        ? QString("Görsel İrtifa: %1 m").arg(s.altitude, 0, 'f', 0)
-        : QString("İrtifa: %1 m").arg(s.altitude, 0, 'f', 0);
-
-    setToolTip(QString("UAV #%1\nSpeed: %2 m/s\n%3\nBattery: %4%\nMode: %5\nComm: %6")
+    setToolTip(QString("UAV #%1\nSpeed: %2 m/s\nAlt: %3 m\nBattery: %4%\nMode: %5\nComm: %6")
                    .arg(s.id)
                    .arg(s.speed, 0, 'f', 1)
-                   .arg(altText)
+                   .arg(s.altitude, 0, 'f', 0)
                    .arg(s.battery, 0, 'f', 1)
                    .arg(modeStr(s.mode))
                    .arg(commStr(s.comm)));
