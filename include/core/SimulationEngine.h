@@ -57,7 +57,7 @@ private:
         std::unique_ptr<UAV> uav;
         bool needsPath = true;
         std::optional<ActiveRelayAssignment> relayAssignment = std::nullopt;
-        std::optional<PreparedPath> pendingRelayPath = std::nullopt;
+        std::optional<PreparedPath> pendingMissionPath = std::nullopt;
         std::optional<ReturnPlan> returnPlan = std::nullopt;
         std::optional<ReturnEnergyEstimate> returnEnergy = std::nullopt;
         std::optional<std::string> routeIssue = std::nullopt;
@@ -70,9 +70,10 @@ private:
     static void setRelayAssignment(RuntimeUav& aircraft, std::optional<ActiveRelayAssignment> assignment) noexcept;
     void beginReturnHome(RuntimeUav& aircraft);
     void checkReturnAfterMovement(RuntimeUav& aircraft);
+    void selectInboundFlight();
     void planPendingPaths();
     PreparedPath preparePath(const UAVSnapshot& request, const PathResult& result, bool returningHome) const;
-    PreparedPath prepareRelayPath(const WorldSnapshot& world, const UAVSnapshot& request) const;
+    PreparedPath prepareReplacementPath(const WorldSnapshot& world, const UAVSnapshot& request, const UAV& uav) const;
     void installPath(RuntimeUav& aircraft, PreparedPath path);
     std::optional<ReturnEnergyEstimate> estimateReturnEnergy(const UAV& uav, const std::vector<Vec2>& waypoints) const;
     bool canReuseReturnPlan(const ReturnPlan& plan, const UAV& uav) const;
@@ -89,6 +90,7 @@ private:
     std::vector<ZoneSpec> obstacles;
     std::vector<ZoneSpec> noFlyZones;
     FormationType formation = FormationType::None;
+    std::optional<int> inboundId;
     double simTimeSec = 0.0;
     int mapRevision = 0;
     bool running = false;

@@ -346,6 +346,20 @@ one. Battery depletion before arrival also sets `Emergency`. Arrival at
 base completes the return and ends power consumption. Reset restores the
 scenario and clears the return order and diagnostic state.
 
+`UAVSnapshot.landedAtBase` is true only after a completed return order.
+A mission that ends at the base is still an ordinary mission. Keep landed
+aircraft in the snapshot and in recordings. Exclude them from airborne
+separation measurements and preserve the flag on replay. Reset clears it.
+
+Core treats the base as a single landing point. Among ready returns the
+nearest UAV gets clearance first (scenario order breaks ties). It keeps
+clearance for the whole return. Other returning UAVs wait at their starting
+positions, with `Waiting for landing clearance.` in `routeIssue`. They draw
+power while waiting. If the remaining battery cannot cover the flight,
+Core reports an Emergency. Map changes require fresh routes and energy
+estimates. This queue only serializes returns. Navigation still needs to
+keep airborne traffic clear of waiting aircraft and the active return path.
+
 ## 12. Steering Contract
 
 SteeringCommand contains a UAV ID and desired velocity.
@@ -388,19 +402,37 @@ and use a slower, obstacle-checked arc at corners with room to turn. The UAV can
 try a tighter arc or stop and turn in place at a blocked corner or reversal. Installing a valid
 replacement mission route preserves current velocity, and a changed heading
 can require controlled braking. Final arrival still stops at the exact goal.
-A non-avoidance steering command aimed at an intermediate waypoint can use
-the same route corner within the requested speed. If the remaining distance
+A steering command aimed at an intermediate waypoint can use the same
+braking profile. During avoidance this applies only to a straight step
+before the turn. If the remaining distance
 is too short for full braking at the final waypoint, arrival still stops there.
 
+During avoidance, an independent UAV can rejoin the next route leg if it
+actually crosses that segment in the forward direction. The connection
+must be clear with enough distance left to stop. Core retains the waypoint
+sequence for UAVs sharing a current target at the start of the step.
+Rejoining never completes a mission or advances a patrol target by itself.
+
+With a planner installed, a moving UAV validates a new manual target before
+changing its mission. When space permits, the planner starts at a point
+ahead on the current heading, allowing for braking and the turn entry.
+The validated approach is part of the route. A failed request leaves the
+previous target, route and speed intact.
+
 Core checks each movement segment against the map boundary, obstacles and
-no-fly zones. Steering accounts for the room needed to brake along the
-proposed heading. A rejected segment stops translation while allowing the
+no-fly zones. Route following checks the next step plus the stopping
+distance when approaching an obstruction. If steering would eliminate
+the remaining braking room, the UAV can brake on its previous heading.
+When a map edit invalidates a mission and replanning fails, the UAV
+brakes if the stopping segment is clear. An obstruction inside that
+segment can force an immediate stop. A rejected segment stops translation while allowing the
 UAV to turn in place. If a planned route remains blocked for at least half
 a second, Core requests a replacement when a planner is available. If this
 recovery request fails, Core retains the original mission route and continues
 to check each segment.
-`UAVSnapshot.routeIssue` describes a rejected movement or unsuccessful
-route request. It is separate from the reason for an Emergency.
+`UAVSnapshot.routeIssue` describes a rejected movement, unsuccessful
+route request or a wait for landing clearance. It is separate from
+`emergencyReason`.
 
 Compute steering from a consistent world snapshot and pass the same time
 step to Navigation and Core.
@@ -438,9 +470,10 @@ An active assignment temporarily changes the Relay's target. With an
 installed path planner, Core checks the replacement route before accepting
 the assignment and stages it until the next simulation step, after that
 step's steering has been calculated. A map revision discards the staged
-route and triggers a new route check. Velocity carries over if it already
-follows the first leg and has room to brake along it. Otherwise the Relay
-starts the replacement route from rest.
+route and triggers a new route check. Staging preserves velocity. For a
+direction change Core checks both the braking segment and the connection
+from the stopping point to the first waypoint. The Relay brakes on its
+current heading before turning. Cancellation uses the same route checks.
 An unreachable replacement leaves the current mission and velocity in place
 and reports the reason in `routeIssue`. The snapshot contains
 `relayAssignedUavId` for accepted assignments. Cancellation restores the mission

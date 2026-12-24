@@ -704,6 +704,10 @@ void testRelayAssignments() {
     SimulationEngine engine(makeScenario(), [&](const WorldSnapshot&, const UAVSnapshot& request) {
         if (request.id == 63 && request.flightMode != FlightMode::ReturningHome) {
             relayRequests.push_back(request.target);
+            if (request.target.x == 120.0 && request.target.y == 100.0) {
+                // The direct segment to the manual target cuts across the wall.
+                return PathResult{true, {request.position, {120.0, 60.0}, request.target}, {}};
+            }
         }
         return PathResult{true, {request.position, request.target}, {}};
     });
@@ -770,9 +774,9 @@ void testRelayReorientsBeforeTakingReplacementRoute() {
         const Vec2 target = sameHeading ? moving.position + Vec2{0.01, 0.0} : Vec2{35.0, 60.0};
         engine.applyRelayAssignments({{63, 21, target}});
         const auto awaiting = engine.getSnapshot().uavs[2];
-        check(awaiting.plannedPath.empty() && awaiting.speed == 0.0 &&
+        check(awaiting.plannedPath.empty() && near(awaiting.speed, moving.speed) &&
               awaiting.position.distanceTo(moving.position) == 0.0,
-              "A sharp turn or insufficient braking room requires a stopped handoff.");
+              "Staging a validated route must not change the physical state between ticks.");
 
         engine.step(0.1);
         const auto current = engine.getSnapshot().uavs[2];
@@ -780,11 +784,136 @@ void testRelayReorientsBeforeTakingReplacementRoute() {
             check(current.flightMode == FlightMode::Completed && current.position.distanceTo(target) == 0.0,
                   "A short replacement route should reach the target without overshooting.");
         } else {
-            check(current.position.distanceTo(moving.position) == 0.0 && current.speed == 0.0 &&
-                  current.headingRad != moving.headingRad,
-                  "The Relay should turn toward the replacement route before translating.");
+            check(near(current.speed, moving.speed - 6.0) && current.position.x > moving.position.x,
+                  "A reversing Relay should brake before turning.");
+            auto previous = current;
+            for (int i = 0; i < 100 && previous.flightMode != FlightMode::Completed; ++i) {
+                engine.step(0.05);
+                const auto next = engine.getSnapshot().uavs[2];
+                check(std::abs(previous.speed - next.speed) <= 3.0 + 1e-8,
+                      "A reversing Relay must respect the acceleration limit.");
+                previous = next;
+            }
+            check(previous.flightMode == FlightMode::Completed && previous.position.distanceTo(target) == 0.0,
+                  "A reversing Relay should finish the validated route.");
         }
     }
+}
+
+void testBlockedRelayRejoin() {
+    auto scenario = makeScenario();
+    // Clear from the current position, blocked from the end of a braking run.
+    scenario.obstacles.push_back({"join", ZoneShape::Circle, {49.6, 45.0}, 0, 0, 0.5});
+    SimulationEngine engine(scenario, [](const WorldSnapshot&, const UAVSnapshot& request) {
+        return PathResult{true, {request.position, request.target}, {}};
+    });
+    engine.setTarget(63, {110.0, 60.0});
+    engine.start();
+    engine.step(0.5);
+    const auto before = engine.getSnapshot().uavs[2];
+    engine.applyRelayAssignments({{63, 21, Vec2{before.position.x, 30.0}}});
+    const auto after = engine.getSnapshot().uavs[2];
+    check(after.routeIssue && !after.relayAssignedUavId && near(before.speed, after.speed) &&
+          before.target.distanceTo(after.target) == 0.0 && !after.plannedPath.empty(),
+          "A blocked rejoin must leave the previous mission intact.");
+}
+
+void testBrakingAfterRouteLoss() {
+    auto scenario = makeScenario();
+    scenario.uavs.resize(1);
+    scenario.uavs[0].target = {140.0, 20.0};
+    SimulationEngine engine(scenario, [](const WorldSnapshot& world, const UAVSnapshot& request) {
+        if (world.mapRevision && request.flightMode != FlightMode::ReturningHome) {
+            return PathResult{false, {}, "Goal blocked"};
+        }
+        return PathResult{true, {request.position, request.target}, {}};
+    });
+    engine.start();
+    engine.step(1.0);
+    auto previous = engine.getSnapshot().uavs.front();
+    const double stopX = previous.position.x + previous.speed * previous.speed / 120.0;
+    engine.addNoFlyZone({"closed", ZoneShape::Circle, scenario.uavs[0].target, 0, 0, 3.0});
+    for (int i = 0; i < 10; ++i) {
+        engine.step(0.05);
+        const auto u = engine.getSnapshot().uavs.front();
+        check(u.routeIssue && u.plannedPath.empty() && previous.speed - u.speed <= 3.0 + 1e-7,
+              "Losing the route with room to brake should not force an instant stop.");
+        previous = u;
+    }
+    check(near(previous.position.x, stopX) && previous.speed == 0.0,
+          "A lost route must result in a controlled stop.");
+}
+
+void testMovingRetargetAndLanding() {
+    const auto direct = [](const WorldSnapshot&, const UAVSnapshot& request) {
+        return PathResult{true, {request.position, request.target}, {}};
+    };
+    auto scenario = makeScenario();
+    scenario.uavs.resize(1);
+    scenario.uavs.front().target = {130.0, 20.0};
+    SimulationEngine engine(scenario, direct);
+    engine.start();
+    engine.step(1.0);
+    const auto cruise = engine.getSnapshot().uavs.front();
+    engine.setTarget(21, {44.0, 110.0});
+    check(near(engine.getSnapshot().uavs.front().speed, cruise.speed),
+          "A target update between steps cannot change speed.");
+    engine.step(0.05);
+    auto previous = engine.getSnapshot().uavs.front();
+    check(previous.speed >= cruise.speed - 3.0 && previous.position.x > cruise.position.x,
+          "Retargeting must allow enough room to brake on the old heading.");
+    for (int i = 0; i < 150 && previous.flightMode != FlightMode::Completed; ++i) {
+        engine.step(0.05);
+        const auto next = engine.getSnapshot().uavs.front();
+        check(std::abs(next.speed - previous.speed) <= 3.0 + 1e-7,
+              "The transition should stay inside the acceleration limit.");
+        previous = next;
+    }
+    check(previous.position.distanceTo({44.0, 110.0}) == 0.0 && previous.speed == 0.0,
+          "Retargeting must end at the requested goal.");
+
+    scenario = makeScenario();
+    scenario.uavs.resize(2);
+    scenario.base.position = {60.0, 20.0};
+    scenario.uavs[1].position = {100.0, 20.0};
+    for (auto& spec : scenario.uavs) spec.batteryPct = 18.0;
+    SimulationEngine returning(scenario, direct);
+    returning.start();
+    bool firstDown = false;
+    for (int i = 0; i < 150; ++i) {
+        returning.step(0.05);
+        const auto fleet = returning.getSnapshot().uavs;
+        firstDown |= fleet[0].landedAtBase && !fleet[1].landedAtBase;
+        if (!fleet[0].landedAtBase) {
+            check(fleet[1].position.distanceTo({100.0, 20.0}) == 0.0 && fleet[1].batteryPct < 18.0 &&
+                  fleet[1].routeIssue && fleet[0].position.distanceTo(fleet[1].position) >= 20.0,
+                  "The second return must wait safely and pay its hover energy.");
+        }
+        for (const auto& u : fleet) {
+            check(u.landedAtBase == (u.flightMode == FlightMode::Completed &&
+                  u.position.distanceTo(scenario.base.position) == 0.0),
+                  "Only a finished return should be marked landed.");
+        }
+    }
+    const auto landed = returning.getSnapshot().uavs;
+    check(firstDown && landed[0].landedAtBase && landed[1].landedAtBase,
+          "Both returns should complete and be distinguishable from airborne traffic.");
+    returning.step(1.0);
+    check(near(returning.getSnapshot().uavs[1].batteryPct, landed[1].batteryPct),
+          "A landed UAV should stop drawing power.");
+    returning.reset();
+    check(!returning.getSnapshot().uavs.front().landedAtBase, "Reset clears the landing flag.");
+
+    scenario.uavs[1].batteryPct = 0.14;
+    SimulationEngine tight(scenario, direct);
+    tight.start();
+    tight.step(0.05);
+    check(tight.getSnapshot().uavs[1].routeIssue.has_value(), "The second UAV should initially have enough energy.");
+    tight.step(0.4);
+    const auto waiting = tight.getSnapshot().uavs[1];
+    check(waiting.flightMode == FlightMode::Emergency && !waiting.landedAtBase &&
+          waiting.emergencyReason && waiting.emergencyReason->find("waiting") != std::string::npos,
+          "A waiting UAV must not exhaust its return budget silently.");
 }
 
 void testMapChangeInvalidatesStagedRelayPath() {
@@ -1023,6 +1152,32 @@ void testBrakingBeforeObstacle() {
     }
     check(slowedBeforeWall && previous.speed < 0.01,
           "A moving UAV should decelerate before stopping at the obstacle.");
+}
+
+void testRouteBrakingAfterDeviation() {
+    auto scenario = makeScenario();
+    scenario.uavs.resize(1);
+    auto& spec = scenario.uavs.front();
+    scenario.map = {1000.0, 800.0, 10.0};
+    const Vec2 goal{650.0, 270.0};
+    spec.position = {780.0, 270.0 + 130.0 * std::tan(0.719103792)};
+    spec.target = goal;
+    spec.maxSpeed = 42.0;
+    scenario.obstacles.push_back({"escort", ZoneShape::Circle, {690.0, 340.0}, 0, 0, 48.0});
+    SimulationEngine engine(scenario);
+    auto previous = engine.getSnapshot().uavs.front();
+    engine.applyPathResult(0, previous, {true, {spec.position, goal}, {}});
+    engine.start();
+    bool reported = false;
+    for (int i = 0; i < 100; ++i) {
+        engine.step(0.05);
+        const auto u = engine.getSnapshot().uavs.front();
+        check(previous.speed - u.speed <= 3.0 + 1e-7, "A visible circle requires early braking on a route.");
+        check(u.position.distanceTo({690.0, 340.0}) > 48.0, "Never enter the obstacle.");
+        reported |= u.routeIssue.has_value();
+        previous = u;
+    }
+    check(reported && previous.speed == 0.0, "A blocked route must stop and report the obstruction.");
 }
 
 void testRepeatedBlockReportsAndReplans() {
@@ -1392,6 +1547,9 @@ int main() {
     testCommunicationUpdates();
     testRelayAssignments();
     testRelayReorientsBeforeTakingReplacementRoute();
+    testMovingRetargetAndLanding();
+    testBlockedRelayRejoin();
+    testBrakingAfterRouteLoss();
     testMapChangeInvalidatesStagedRelayPath();
     testUnreachableRelayAssignmentKeepsMission();
     testInvalidRelayAssignments();
@@ -1401,6 +1559,7 @@ int main() {
     testMovementConstraints();
     testTurnAwayFromBoundary();
     testBrakingBeforeObstacle();
+    testRouteBrakingAfterDeviation();
     testRepeatedBlockReportsAndReplans();
     testSteeringValidationAndReturnPriority();
     testCargoDeliveryAndUnloadedReturnEstimate();

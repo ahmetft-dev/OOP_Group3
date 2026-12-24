@@ -20,10 +20,12 @@ public:
     virtual UAVType getType() const noexcept = 0;
 
     void update(double dt) override;
-    void stepFlight(double dt, const SteeringCommand* steering, const MovementCheck& allowsMovement);
+    void stepFlight(double dt, const SteeringCommand* steering, const MovementCheck& allowsMovement,
+                    bool sharedTarget = false);
     bool advanceMission() noexcept;
     void updateAlongPath(double dt, const MovementCheck& allowsMovement = {});
-    void updateWithSteering(double dt, Vec2 desiredVelocity, bool avoidanceActive, const MovementCheck& allowsMovement);
+    void updateWithSteering(double dt, Vec2 desiredVelocity, bool avoidanceActive, const MovementCheck& allowsMovement,
+                            bool sharedTarget = false);
     virtual UAVSnapshot getSnapshot() const;
     Vec2 getGpsPosition() const;
     Vec2 getTarget() const noexcept;
@@ -35,6 +37,8 @@ public:
     bool hasReturnOrder() const noexcept;
     bool acceptsRoute() const noexcept;
     bool canCarryVelocityInto(const std::vector<Vec2>& waypoints) const noexcept;
+    Vec2 brakingPosition() const noexcept;
+    Vec2 transitionWaypoint() const noexcept;
     bool hasPlannedRoute() const noexcept { return !plannedPath.empty(); }
     bool wasMovementBlocked() const noexcept { return movementBlocked; }
     FlightMode previewReturnHome(Vec2 base) const noexcept;
