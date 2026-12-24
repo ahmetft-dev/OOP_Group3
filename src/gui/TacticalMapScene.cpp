@@ -103,36 +103,67 @@ void TacticalMapScene::renderWorld(const GuiWorldSnapshot& s) {
     updateBaseGraphics(s);
 
     // 1. Obstacles (Z=10)
-    QSet<int> activeObs;
+    QSet<QString> activeObs;
     for (const auto& obs : s.obstacles) {
-        activeObs.insert(obs.id);
-        if (!obstacleItems_.contains(obs.id)) {
-            auto* item = addRect(obs.rect, QPen(Qt::gray), QBrush(QColor(71, 85, 105)));
+        const QString key = obs.sourceId.isEmpty()
+            ? QStringLiteral("obs#%1").arg(obs.id)
+            : obs.sourceId;
+        activeObs.insert(key);
+
+        if (obstacleItems_.contains(key) && obstacleItems_[key].shape != obs.shape) {
+            removeItem(obstacleItems_[key].item);
+            delete obstacleItems_[key].item;
+            obstacleItems_.remove(key);
+        }
+
+        const QRectF circleBounds(
+            obs.center.x() - obs.radius,
+            obs.center.y() - obs.radius,
+            2.0 * obs.radius,
+            2.0 * obs.radius
+        );
+
+        if (!obstacleItems_.contains(key)) {
+            QAbstractGraphicsShapeItem* item = nullptr;
+            if (obs.shape == ZoneShapeType::Circle) {
+                item = addEllipse(circleBounds, QPen(Qt::gray), QBrush(QColor(71, 85, 105)));
+            } else {
+                item = addRect(obs.rect, QPen(Qt::gray), QBrush(QColor(71, 85, 105)));
+            }
             item->setZValue(10);
-            obstacleItems_.insert(obs.id, item);
+            item->setAcceptedMouseButtons(Qt::NoButton);
+            obstacleItems_.insert(key, {obs.shape, item});
         } else {
-            obstacleItems_[obs.id]->setRect(obs.rect);
+            if (obs.shape == ZoneShapeType::Circle) {
+                static_cast<QGraphicsEllipseItem*>(obstacleItems_[key].item)->setRect(circleBounds);
+            } else {
+                static_cast<QGraphicsRectItem*>(obstacleItems_[key].item)->setRect(obs.rect);
+            }
         }
     }
     for (auto it = obstacleItems_.begin(); it != obstacleItems_.end();) {
         if (!activeObs.contains(it.key())) {
-            removeItem(it.value());
-            delete it.value();
+            removeItem(it.value().item);
+            delete it.value().item;
             it = obstacleItems_.erase(it);
         } else ++it;
     }
 
     // 2. Zones (Z=20 / 30)
-    QSet<int> activeZones;
+    QSet<QString> activeZones;
     for (const auto& z : s.zones) {
-        activeZones.insert(z.id);
-        if (!zoneItems_.contains(z.id)) {
+        const QString key = z.sourceId.isEmpty()
+            ? QStringLiteral("zone#%1").arg(z.id)
+            : z.sourceId;
+        activeZones.insert(key);
+        if (!zoneItems_.contains(key)) {
             auto* item = new ThreatZoneItem(z);
             addItem(item);
             item->setVisible(showThreatZones_);
-            zoneItems_.insert(z.id, item);
+            zoneItems_.insert(key, item);
         } else {
-            zoneItems_[z.id]->setZoneGeometry(z.center, z.radius, z.type);
+            zoneItems_[key]->setZone(z);
+            zoneItems_[key]->setVisible(showThreatZones_);
         }
     }
     for (auto it = zoneItems_.begin(); it != zoneItems_.end();) {

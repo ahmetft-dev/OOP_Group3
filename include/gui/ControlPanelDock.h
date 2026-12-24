@@ -12,6 +12,7 @@ public:
     explicit ControlPanelDock(QWidget* parent = nullptr);
     void updateSelectedUav(const GuiUAVSnapshot* uav);
     void setFormationSelection(const QString& formation);
+    void updateFormationStatus(const GuiFormationStatus& status, bool hasStatus);
     void setActiveMode(InteractionMode mode);
 
 signals:
@@ -27,6 +28,7 @@ signals:
     void gridToggled(bool visible);
 
 private:
+    QLabel* formationStatusLabel_ = nullptr;
     QLabel* uavInfoLabel_ = nullptr;
     QComboBox* formationCombo_ = nullptr;
     QDoubleSpinBox* radiusSpin_ = nullptr;

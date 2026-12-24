@@ -44,10 +44,15 @@ private:
     int selectedUavId_ = -1;
     double defaultZoneRadius_ = 75.0;
 
+    struct ObstacleVisual {
+        ZoneShapeType shape = ZoneShapeType::Rectangle;
+        QAbstractGraphicsShapeItem* item = nullptr;
+    };
+
     QHash<int, UAVGraphicsItem*> uavItems_;
     QHash<int, PathGraphicsItem*> pathItems_;
-    QHash<int, ThreatZoneItem*> zoneItems_;
-    QHash<int, QGraphicsRectItem*> obstacleItems_;
+    QHash<QString, ThreatZoneItem*> zoneItems_;
+    QHash<QString, ObstacleVisual> obstacleItems_;
     QHash<int, QGraphicsEllipseItem*> relayRangeItems_;
     
     void updateBaseGraphics(const GuiWorldSnapshot& snapshot);

@@ -72,6 +72,10 @@ ControlPanelDock::ControlPanelDock(QWidget* parent) : QWidget(parent) {
     auto* paramLayout = new QVBoxLayout(paramBox);
     formationCombo_ = new QComboBox(this);
     formationCombo_->addItems({"None", "V-Formation", "Circle"});
+
+    formationStatusLabel_ = new QLabel("Seçilen: None · Aktif değil", this);
+    formationStatusLabel_->setWordWrap(true);
+
     radiusSpin_ = new QDoubleSpinBox(this);
     radiusSpin_->setRange(20.0, 250.0);
     radiusSpin_->setValue(75.0);
@@ -79,6 +83,7 @@ ControlPanelDock::ControlPanelDock(QWidget* parent) : QWidget(parent) {
 
     paramLayout->addWidget(new QLabel("Formasyon:", this));
     paramLayout->addWidget(formationCombo_);
+    paramLayout->addWidget(formationStatusLabel_);
     paramLayout->addWidget(new QLabel("Bölge Yarıçapı:", this));
     paramLayout->addWidget(radiusSpin_);
 
@@ -98,19 +103,85 @@ ControlPanelDock::ControlPanelDock(QWidget* parent) : QWidget(parent) {
     layout->addStretch();
 }
 
+void ControlPanelDock::updateFormationStatus(const GuiFormationStatus& status, bool hasStatus) {
+    if (!formationStatusLabel_) return;
+    if (!hasStatus) {
+        formationStatusLabel_->setText(
+            QString("Seçilen: %1 · Durum kaydı yok").arg(status.selected));
+        return;
+    }
+
+    QString text = QString("Seçilen: %1").arg(status.selected);
+    if (status.applied == "None") {
+        text += " · Aktif değil";
+    } else {
+        QStringList memberStrs;
+        for (int id : status.members) {
+            memberStrs.append(QString("U%1").arg(id));
+        }
+        text += QString(" · Uygulanan: %1 (%2)")
+                    .arg(status.applied)
+                    .arg(memberStrs.isEmpty() ? "-" : memberStrs.join(", "));
+    }
+    if (!status.reason.isEmpty()) {
+        text += QString(" · %1").arg(status.reason);
+    }
+    formationStatusLabel_->setText(text);
+}
+
 void ControlPanelDock::updateSelectedUav(const GuiUAVSnapshot* uav) {
     if (!uav) {
         uavInfoLabel_->setText("İHA seçilmedi.");
         return;
     }
-    uavInfoLabel_->setText(
-        QString("ID: U%1\nKonum: (%2, %3)\nHız: %4 m/s\nBatarya: %5%")
-            .arg(uav->id)
-            .arg(uav->position.x(), 0, 'f', 1)
-            .arg(uav->position.y(), 0, 'f', 1)
-            .arg(uav->speed, 0, 'f', 1)
-            .arg(uav->battery, 0, 'f', 1));
+
+    auto modeStr = [](GuiFlightMode m) {
+        switch (m) {
+            case GuiFlightMode::Idle:           return "Idle";
+            case GuiFlightMode::FollowingRoute: return "Following Route";
+            case GuiFlightMode::Evading:        return "Evading";
+            case GuiFlightMode::ReturningHome:  return "Returning Home";
+            case GuiFlightMode::Completed:      return "Completed";
+            case GuiFlightMode::Emergency:      return "Emergency";
+        }
+        return "Unknown";
+    };
+    auto commStr = [](GuiCommStatus c) {
+        switch (c) {
+            case GuiCommStatus::Connected:    return "Connected";
+            case GuiCommStatus::Relayed:      return "Relayed";
+            case GuiCommStatus::Disconnected: return "Disconnected";
+        }
+        return "Unknown";
+    };
+
+    QStringList lines;
+    lines << QString("ID: U%1").arg(uav->id);
+    lines << QString("Konum: (%1, %2)").arg(uav->position.x(), 0, 'f', 1).arg(uav->position.y(), 0, 'f', 1);
+    lines << QString("Hız: %1 m/s | Batarya: %2%").arg(uav->speed, 0, 'f', 1).arg(uav->battery, 0, 'f', 1);
+    lines << (uav->altitudeIsEstimated
+                  ? QString("Görsel İrtifa: %1 m").arg(uav->altitude, 0, 'f', 0)
+                  : QString("İrtifa: %1 m").arg(uav->altitude, 0, 'f', 0));
+    lines << QString("Mod: %1 | İletişim: %2").arg(modeStr(uav->mode), commStr(uav->comm));
+
+    if (uav->hasCargoInfo) {
+        lines << QString("Kargo: %1").arg(uav->cargoDelivered ? "Teslim edildi" : "Taşınıyor");
+    }
+    if (uav->hasRelayAssignment) {
+        lines << QString("Röle Hizmeti: U%1").arg(uav->relayAssignedUavId);
+    }
+    if (uav->hasPatrolIndex) {
+        lines << QString("Devriye Noktası: #%1").arg(uav->patrolWaypointIndex + 1);
+    }
+    if (!uav->routeIssue.isEmpty()) {
+        lines << QString("Rota Uyarısı: %1").arg(uav->routeIssue);
+    }
+    if (!uav->emergencyReason.isEmpty()) {
+        lines << QString("Acil Durum: %1").arg(uav->emergencyReason);
+    }
+    uavInfoLabel_->setText(lines.join("\n"));
 }
+
 void ControlPanelDock::setFormationSelection(const QString& formation) {
     if (!formationCombo_) return;
     const int idx = formationCombo_->findText(formation);
