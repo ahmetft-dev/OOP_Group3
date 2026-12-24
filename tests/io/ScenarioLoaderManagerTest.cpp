@@ -1,4 +1,4 @@
-﻿#include "io/ScenarioLoader.h"
+#include "io/ScenarioLoader.h"
 #include "io/ScenarioManager.h"
 
 #include <cassert>
@@ -115,6 +115,51 @@ int main()
         assert(rRtl.scenario->radarZones.size() == 1);
 
         std::cout << "[PASS] All 3 new tactical JSON scenarios loaded & validated\n";
+    }
+
+    // Test 7 (D3): 5-UAV mission_events senaryolari ve gecersiz olay reddi
+    {
+        auto rCircle = loader.loadFromFile("data/scenarios/demo_circle_5uav_turn.json");
+        assert(rCircle.ok());
+        assert(rCircle.scenario->uavs.size() == 5);
+        assert(rCircle.scenario->formation == FormationType::Circle);
+        assert(rCircle.scenario->missionEvents.size() == 2);
+        assert(rCircle.scenario->missionEvents[0].id == "turn");
+        assert(rCircle.scenario->missionEvents[0].when.axis == MissionTriggerAxis::X);
+        assert(rCircle.scenario->missionEvents[0].targets.size() == 5);
+        assert(rCircle.scenario->missionEvents[1].id == "split");
+        assert(rCircle.scenario->missionEvents[1].when.axis == MissionTriggerAxis::Y);
+
+        auto rV = loader.loadFromFile("data/scenarios/demo_v_5uav_turn.json");
+        assert(rV.ok());
+        assert(rV.scenario->formation == FormationType::V);
+        assert(rV.scenario->missionEvents.size() == 2);
+
+        auto badEv = loader.loadFromString(R"({
+            "version": 1,
+            "map": {"width": 500, "height": 500, "cell_size": 10},
+            "base": {"position": {"x": 50, "y": 50}, "comm_range": 500},
+            "uavs": [{"id": 1, "type": "Recon", "position": {"x": 60, "y": 60}, "max_speed": 20, "battery_pct": 100, "comm_range": 500, "target": {"x": 200, "y": 200}}],
+            "obstacles": [{"id": "o1", "shape": "Circle", "position": {"x": 300, "y": 300}, "width": 0, "height": 0, "radius": 30}],
+            "mission_events": [
+                {"id": "e1", "when": {"uavId": 99, "axis": "z", "atLeast": 100}, "targets": [{"id": 1, "x": 300, "y": 300}]}
+            ]
+        })");
+        assert(!badEv.ok());
+
+        auto dupEv = loader.loadFromString(R"({
+            "version": 1,
+            "map": {"width": 500, "height": 500, "cell_size": 10},
+            "base": {"position": {"x": 50, "y": 50}, "comm_range": 500},
+            "uavs": [{"id": 1, "type": "Recon", "position": {"x": 60, "y": 60}, "max_speed": 20, "battery_pct": 100, "comm_range": 500, "target": {"x": 200, "y": 200}}],
+            "radar_zones": [{"id": "r1", "center": {"x": 300, "y": 300}, "radius": 40, "cost": 5}],
+            "mission_events": [
+                {"id": "dup", "when": {"uavId": 1, "axis": "x", "atLeast": 100}, "targets": [{"id": 1, "x": 300, "y": 300}]},
+                {"id": "dup", "when": {"uavId": 1, "axis": "y", "atLeast": 120}, "targets": [{"id": 1, "x": 350, "y": 350}]}
+            ]
+        })");
+        assert(!dupEv.ok());
+        std::cout << "[PASS] 5-UAV mission_events scenarios and validation rules verified\n";
     }
 
     std::cout << "All ScenarioLoader & ScenarioManager tests passed!\n";

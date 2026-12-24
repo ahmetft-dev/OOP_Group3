@@ -190,3 +190,9 @@ python scripts/generate_scenario.py --generate-presets
 # Generate a custom deterministic scenario
 python scripts/generate_scenario.py --seed 42 --uav-count 6 --formation V --output data/scenarios/custom.json
 ```
+
+## 14. Optional Mission Events (mission_events) & Validator CLI
+
+- Optional sequential one-shot target triggers: each event requires unique non-empty 'id', 'when' ('uavId', 'axis': 'x' or 'y', finite 'atLeast' in map bounds), and non-empty 'targets' ('id', 'x', 'y' inside map bounds and outside obstacles/no_fly_zones; radar_zones allowed).
+- 5-UAV demo files: data/scenarios/demo_circle_5uav_turn.json and data/scenarios/demo_v_5uav_turn.json.
+- CLI validator: python scripts/validate_json.py data/scenarios (returns 0 on success, 1 on missing/invalid files).

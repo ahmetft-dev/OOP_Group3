@@ -626,6 +626,92 @@ ScenarioLoadResult ScenarioLoader::loadFromString(const std::string &jsonText) c
         }
     }
 
+    // mission_events (optional sequential one-shot target triggers)
+    if (const JsonValue *evVal = findField(root, "mission_events"); evVal && !evVal->isNull())
+    {
+        if (!evVal->isArray())
+        {
+            errors.push_back("root: 'mission_events' must be an array");
+        }
+        else
+        {
+            const auto &arr = evVal->asArray();
+            for (std::size_t i = 0; i < arr.size(); ++i)
+            {
+                const std::string ctx = "mission_events[" + std::to_string(i) + "]";
+                if (!arr[i].isObject())
+                {
+                    errors.push_back(ctx + ": must be an object");
+                    continue;
+                }
+                const auto &eObj = arr[i].asObject();
+                MissionEvent ev;
+                readString(eObj, "id", ev.id, ctx, errors);
+
+                const JsonValue *whenVal = findField(eObj, "when");
+                if (!whenVal || !whenVal->isObject())
+                {
+                    errors.push_back(ctx + ": missing or invalid 'when' object");
+                }
+                else
+                {
+                    const auto &wObj = whenVal->asObject();
+                    const std::string wCtx = ctx + ".when";
+                    if (findField(wObj, "uavId"))
+                        readInt(wObj, "uavId", ev.when.uavId, wCtx, errors);
+                    else
+                        readInt(wObj, "uav_id", ev.when.uavId, wCtx, errors);
+
+                    std::string axisStr;
+                    if (readString(wObj, "axis", axisStr, wCtx, errors))
+                    {
+                        if (axisStr == "x")
+                            ev.when.axis = MissionTriggerAxis::X;
+                        else if (axisStr == "y")
+                            ev.when.axis = MissionTriggerAxis::Y;
+                        else
+                            errors.push_back(wCtx + ": invalid axis '" + axisStr + "' (expected 'x' or 'y')");
+                    }
+
+                    if (findField(wObj, "atLeast"))
+                        readDouble(wObj, "atLeast", ev.when.atLeast, wCtx, errors);
+                    else
+                        readDouble(wObj, "at_least", ev.when.atLeast, wCtx, errors);
+                }
+
+                const JsonValue *tVal = findField(eObj, "targets");
+                if (!tVal || !tVal->isArray())
+                {
+                    errors.push_back(ctx + ": missing or invalid 'targets' array");
+                }
+                else
+                {
+                    const auto &tArr = tVal->asArray();
+                    for (std::size_t j = 0; j < tArr.size(); ++j)
+                    {
+                        const std::string tCtx = ctx + ".targets[" + std::to_string(j) + "]";
+                        if (!tArr[j].isObject())
+                        {
+                            errors.push_back(tCtx + ": must be an object");
+                            continue;
+                        }
+                        const auto &tObj = tArr[j].asObject();
+                        MissionTargetUpdate tu;
+                        if (findField(tObj, "id"))
+                            readInt(tObj, "id", tu.uavId, tCtx, errors);
+                        else
+                            readInt(tObj, "uav_id", tu.uavId, tCtx, errors);
+                        readDouble(tObj, "x", tu.target.x, tCtx, errors);
+                        readDouble(tObj, "y", tu.target.y, tCtx, errors);
+                        ev.targets.push_back(tu);
+                    }
+                }
+
+                scenario.missionEvents.push_back(std::move(ev));
+            }
+        }
+    }
+
     if (!errors.empty())
     {
         return {std::nullopt, std::move(errors)};

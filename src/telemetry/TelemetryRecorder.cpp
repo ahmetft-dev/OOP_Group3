@@ -1,5 +1,6 @@
 #include "telemetry/TelemetryRecorder.h"
 
+#include <algorithm>
 #include <cmath>
 
 TelemetryRecorder::TelemetryRecorder(double recordIntervalSec,
@@ -15,6 +16,11 @@ void TelemetryRecorder::startRecording()
     recording_ = true;
 }
 
+void TelemetryRecorder::resumeRecording()
+{
+    recording_ = true;
+}
+
 void TelemetryRecorder::stopRecording()
 {
     recording_ = false;
@@ -25,15 +31,18 @@ bool TelemetryRecorder::isRecording() const
     return recording_;
 }
 
-bool TelemetryRecorder::recordIfDue(const WorldSnapshot &snapshot)
+bool TelemetryRecorder::recordIfDue(
+    const WorldSnapshot &snapshot,
+    const std::optional<RecordedFormationContext> &formationContext)
 {
-    if (!recording_)
+    if (!recording_ || !std::isfinite(snapshot.simTimeSec))
     {
         return false;
     }
 
+    constexpr double kTimeEpsilon = 1e-9;
     if (hasRecordedAny_ &&
-        (snapshot.simTimeSec - lastRecordTimeSec_) < recordIntervalSec_)
+        (snapshot.simTimeSec - lastRecordTimeSec_) < (recordIntervalSec_ - kTimeEpsilon))
     {
         return false;
     }
@@ -49,6 +58,23 @@ bool TelemetryRecorder::recordIfDue(const WorldSnapshot &snapshot)
     frame.uavs = snapshot.uavs;
     frame.threats = snapshot.threats;
     frame.noFlyZones = snapshot.noFlyZones;
+    frame.obstacles = snapshot.obstacles;
+    frame.selectedFormation = snapshot.formation;
+
+    if (formationContext.has_value())
+    {
+        frame.formation = *formationContext;
+        frame.formation.hasContext = true;
+        frame.selectedFormation = formationContext->selectedFormation;
+    }
+    else
+    {
+        frame.formation.selectedFormation = snapshot.formation;
+        frame.formation.appliedFormation = FormationType::None;
+        frame.formation.activeMemberIds.clear();
+        frame.formation.reason.clear();
+        frame.formation.hasContext = false;
+    }
 
     frames_.push_back(std::move(frame));
     lastRecordTimeSec_ = snapshot.simTimeSec;
@@ -63,6 +89,26 @@ std::optional<RecordedFrame> TelemetryRecorder::frameAt(std::size_t index) const
         return std::nullopt;
     }
     return frames_[index];
+}
+
+std::optional<RecordedFrame> TelemetryRecorder::latestFrame() const
+{
+    if (frames_.empty())
+    {
+        return std::nullopt;
+    }
+    return frames_.back();
+}
+
+std::vector<RecordedFrame> TelemetryRecorder::framesUpTo(std::size_t inclusiveIndex) const
+{
+    if (frames_.empty())
+    {
+        return {};
+    }
+    const std::size_t endIndex = std::min(inclusiveIndex, frames_.size() - 1);
+    return std::vector<RecordedFrame>(frames_.begin(),
+                                      frames_.begin() + static_cast<std::ptrdiff_t>(endIndex + 1));
 }
 
 std::size_t TelemetryRecorder::frameCount() const

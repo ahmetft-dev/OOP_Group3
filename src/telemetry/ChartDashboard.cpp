@@ -1,4 +1,5 @@
 #include "telemetry/ChartDashboard.h"
+#include "telemetry/TelemetryRecorder.h"
 
 #include <QComboBox>
 #include <QHBoxLayout>
@@ -12,6 +13,7 @@
 #include <QtCharts/QValueAxis>
 
 #include <algorithm>
+#include <cmath>
 
 ChartDashboard::ChartDashboard(QWidget *parent, std::size_t maxSamplesPerUav)
     : QWidget(parent),
@@ -90,28 +92,99 @@ ChartDashboard::ChartDashboard(QWidget *parent, std::size_t maxSamplesPerUav)
 
 void ChartDashboard::updateFromSnapshot(const WorldSnapshot &snapshot)
 {
-    appendSampleData(snapshot.simTimeSec, snapshot.uavs);
+    if (!std::isfinite(snapshot.simTimeSec))
+    {
+        return;
+    }
+
+    if (inReplayView_)
+    {
+        inReplayView_ = false;
+        replayHistory_.clear();
+    }
+
+    appendSampleToHistory(liveHistory_, snapshot.simTimeSec, snapshot.uavs, true);
+    ensureValidSelection();
+    syncSelectorItems();
+    rebuildActiveSeries();
 }
 
 void ChartDashboard::updateFromFrame(const RecordedFrame &frame)
 {
-    appendSampleData(frame.timestampSec, frame.uavs);
+    if (!std::isfinite(frame.timestampSec))
+    {
+        return;
+    }
+
+    inReplayView_ = true;
+    appendSampleToHistory(replayHistory_, frame.timestampSec, frame.uavs, true);
+    ensureValidSelection();
+    syncSelectorItems();
+    rebuildActiveSeries();
 }
 
-void ChartDashboard::appendSampleData(double timeSec, const std::vector<UAVSnapshot> &uavs)
+void ChartDashboard::updateFromReplayWindow(const TelemetryRecorder &recorder, std::size_t currentIndex)
 {
-    bool newUavAdded = false;
+    updateFromReplayFrames(recorder.framesUpTo(currentIndex));
+}
+
+void ChartDashboard::updateFromReplayFrames(const std::vector<RecordedFrame> &frames)
+{
+    inReplayView_ = true;
+    replayHistory_.clear();
+
+    for (const auto &frame : frames)
+    {
+        if (!std::isfinite(frame.timestampSec))
+        {
+            continue;
+        }
+        appendSampleToHistory(replayHistory_, frame.timestampSec, frame.uavs, true);
+    }
+
+    ensureValidSelection();
+    syncSelectorItems();
+    rebuildActiveSeries();
+}
+
+void ChartDashboard::exitReplayView()
+{
+    if (!inReplayView_)
+    {
+        return;
+    }
+    inReplayView_ = false;
+    replayHistory_.clear();
+    ensureValidSelection();
+    syncSelectorItems();
+    rebuildActiveSeries();
+}
+
+void ChartDashboard::appendSampleToHistory(HistoryMap &target,
+                                           double timeSec,
+                                           const std::vector<UAVSnapshot> &uavs,
+                                           bool truncateFutureOnRewind)
+{
+    constexpr double kTimeEpsilon = 1e-9;
+
     for (const auto &uav : uavs)
     {
-        auto it = history_.find(uav.id);
-        if (it == history_.end())
+        auto it = target.find(uav.id);
+        if (it == target.end())
         {
-            it = history_.emplace(uav.id, std::deque<SamplePoint>{}).first;
-            newUavAdded = true;
+            it = target.emplace(uav.id, std::deque<SamplePoint>{}).first;
         }
 
         auto &samples = it->second;
-        if (!samples.empty() && samples.back().timeSec == timeSec)
+        if (truncateFutureOnRewind)
+        {
+            while (!samples.empty() && samples.back().timeSec > timeSec + kTimeEpsilon)
+            {
+                samples.pop_back();
+            }
+        }
+
+        if (!samples.empty() && std::abs(samples.back().timeSec - timeSec) <= kTimeEpsilon)
         {
             samples.back() = SamplePoint{timeSec, uav.batteryPct, uav.speed};
         }
@@ -124,19 +197,24 @@ void ChartDashboard::appendSampleData(double timeSec, const std::vector<UAVSnaps
             }
         }
     }
+}
 
-    if (selectedUavId_ == -1 && !history_.empty())
+const ChartDashboard::HistoryMap &ChartDashboard::activeHistory() const
+{
+    return inReplayView_ ? replayHistory_ : liveHistory_;
+}
+
+void ChartDashboard::ensureValidSelection()
+{
+    const auto &history = activeHistory();
+    if (history.empty())
     {
-        selectedUavId_ = history_.begin()->first;
-        newUavAdded = true;
+        return;
     }
-
-    if (newUavAdded)
+    if (selectedUavId_ == -1 || history.find(selectedUavId_) == history.end())
     {
-        syncSelectorItems();
+        selectedUavId_ = history.begin()->first;
     }
-
-    rebuildActiveSeries();
 }
 
 void ChartDashboard::selectUav(int uavId)
@@ -153,7 +231,9 @@ void ChartDashboard::selectUav(int uavId)
 
 void ChartDashboard::clear()
 {
-    history_.clear();
+    liveHistory_.clear();
+    replayHistory_.clear();
+    inReplayView_ = false;
     selectedUavId_ = -1;
     {
         QSignalBlocker blocker(uavSelector_);
@@ -181,14 +261,20 @@ int ChartDashboard::speedPointCount() const
     return speedSeries_->count();
 }
 
+bool ChartDashboard::isInReplayView() const
+{
+    return inReplayView_;
+}
+
 void ChartDashboard::syncSelectorItems()
 {
     QSignalBlocker blocker(uavSelector_);
     uavSelector_->clear();
 
+    const auto &history = activeHistory();
     int activeIdx = -1;
     int idx = 0;
-    for (const auto &entry : history_)
+    for (const auto &entry : history)
     {
         uavSelector_->addItem(QStringLiteral("UAV %1").arg(entry.first), entry.first);
         if (entry.first == selectedUavId_)
@@ -209,9 +295,13 @@ void ChartDashboard::rebuildActiveSeries()
     batterySeries_->clear();
     speedSeries_->clear();
 
-    const auto it = history_.find(selectedUavId_);
-    if (it == history_.end() || it->second.empty())
+    const auto &history = activeHistory();
+    const auto it = history.find(selectedUavId_);
+    if (it == history.end() || it->second.empty())
     {
+        batteryAxisX_->setRange(0.0, 10.0);
+        speedAxisX_->setRange(0.0, 10.0);
+        speedAxisY_->setRange(0.0, 60.0);
         return;
     }
 

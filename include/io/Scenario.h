@@ -3,6 +3,30 @@
 
 #include "core/Types.h"
 #include <optional>
+#include <string>
+#include <vector>
+
+enum class MissionTriggerAxis {
+    X,
+    Y
+};
+
+struct MissionTrigger {
+    int uavId = 0;
+    MissionTriggerAxis axis = MissionTriggerAxis::X;
+    double atLeast = 0.0;
+};
+
+struct MissionTargetUpdate {
+    int uavId = 0;
+    Vec2 target;
+};
+
+struct MissionEvent {
+    std::string id;
+    MissionTrigger when;
+    std::vector<MissionTargetUpdate> targets;
+};
 
 struct UAVSpec {
     int id = 0;
@@ -38,6 +62,7 @@ struct Scenario {
     std::vector<ZoneSpec> noFlyZones;
 
     FormationType formation = FormationType::None;
+    std::vector<MissionEvent> missionEvents;
 };
 
 #endif
