@@ -16,7 +16,8 @@ target_include_directories(aerogrid_gui PUBLIC
 
 target_link_libraries(aerogrid_gui PUBLIC
     Qt6::Widgets
-    aerogrid_navigation_runtime
+    aerogrid_core
+    aerogrid_navigation
     aerogrid_io
     aerogrid_telemetry
 )

@@ -7,116 +7,6 @@
 #include <cmath>
 
 namespace {
-    QString formationTypeToQString(FormationType f) {
-    switch (f) {
-        case FormationType::V:      return QStringLiteral("V-Formation");
-        case FormationType::Circle: return QStringLiteral("Circle");
-        case FormationType::None:   return QStringLiteral("None");
-    }
-    return QStringLiteral("None");
-}
-
-double computeVisualAltitude(const UAVSnapshot& u, const Vec2& basePosition) {
-    if (u.flightMode == FlightMode::Emergency) {
-        return 0.0;
-    }
-
-    double cruiseAlt = 100.0;
-    switch (u.type) {
-        case UAVType::Recon: cruiseAlt = 120.0; break;
-        case UAVType::Cargo: cruiseAlt = 80.0;  break;
-        case UAVType::Relay: cruiseAlt = 180.0; break;
-    }
-    cruiseAlt += (u.id % 3) * 5.0;
-
-    const double speed = u.velocity.length();
-    const double speedRatio = (u.maxSpeed > 1e-6)
-        ? std::clamp(speed / u.maxSpeed, 0.0, 1.0)
-        : 0.0;
-
-    double alt = cruiseAlt - (1.0 - speedRatio) * 12.0;
-
-    if (u.flightMode == FlightMode::ReturningHome) {
-        const double distToBase = u.position.distanceTo(basePosition);
-        const double approachFactor = std::clamp(distToBase / 150.0, 0.15, 1.0);
-        alt *= approachFactor;
-    } else if (u.flightMode == FlightMode::Completed) {
-        alt = std::max(15.0, cruiseAlt * 0.45);
-    }
-
-    const double phase = (100.0 - u.batteryPct) * 6.0
-                       + (u.position.x + u.position.y) * 0.02
-                       + u.id * 1.7;
-    alt += std::sin(phase) * 2.5;
-    return std::max(0.0, alt);
-}
-
-GuiUAVSnapshot convertUav(const UAVSnapshot& cu, const Vec2& basePosition) {
-    GuiUAVSnapshot gu;
-    gu.id = cu.id;
-    gu.commRange = cu.commRange;
-    switch (cu.type) {
-        case UAVType::Recon: gu.type = GuiUAVType::Recon; break;
-        case UAVType::Cargo: gu.type = GuiUAVType::Cargo; break;
-        case UAVType::Relay: gu.type = GuiUAVType::Relay; break;
-    }
-    gu.position = QPointF(cu.position.x, cu.position.y);
-    gu.target = QPointF(cu.target.x, cu.target.y);
-    gu.headingRad = cu.headingRad;
-    gu.speed = cu.speed;
-
-    if (cu.altitude > 0.0) {
-        gu.altitude = cu.altitude;
-        gu.altitudeIsEstimated = false;
-    } else {
-        gu.altitude = computeVisualAltitude(cu, basePosition);
-        gu.altitudeIsEstimated = true;
-    }
-
-    gu.battery = cu.batteryPct;
-
-    switch (cu.flightMode) {
-        case FlightMode::Idle:           gu.mode = GuiFlightMode::Idle; break;
-        case FlightMode::FollowingRoute: gu.mode = GuiFlightMode::FollowingRoute; break;
-        case FlightMode::Evading:        gu.mode = GuiFlightMode::Evading; break;
-        case FlightMode::ReturningHome:  gu.mode = GuiFlightMode::ReturningHome; break;
-        case FlightMode::Completed:      gu.mode = GuiFlightMode::Completed; break;
-        case FlightMode::Emergency:      gu.mode = GuiFlightMode::Emergency; break;
-    }
-
-    switch (cu.commStatus) {
-        case CommStatus::Connected:    gu.comm = GuiCommStatus::Connected; break;
-        case CommStatus::Relayed:      gu.comm = GuiCommStatus::Relayed; break;
-        case CommStatus::Disconnected: gu.comm = GuiCommStatus::Disconnected; break;
-    }
-
-    if (cu.relayAssignedUavId.has_value()) {
-        gu.hasRelayAssignment = true;
-        gu.relayAssignedUavId = *cu.relayAssignedUavId;
-    }
-    if (cu.cargo.has_value()) {
-        gu.hasCargoInfo = true;
-        gu.cargoDelivered = cu.cargo->delivered;
-    }
-    if (cu.recon.has_value() && cu.recon->patrolWaypointIndex.has_value()) {
-        gu.hasPatrolIndex = true;
-        gu.patrolWaypointIndex = static_cast<int>(*cu.recon->patrolWaypointIndex);
-    }
-    if (cu.routeIssue.has_value()) {
-        gu.routeIssue = QString::fromStdString(*cu.routeIssue);
-    }
-    if (cu.emergencyReason.has_value()) {
-        gu.emergencyReason = QString::fromStdString(*cu.emergencyReason);
-    }
-
-    if (!cu.plannedPath.empty()) {
-        gu.plannedPath.push_back(gu.position);
-        for (const auto& wp : cu.plannedPath) {
-            gu.plannedPath.push_back(QPointF(wp.x, wp.y));
-        }
-    }
-    return gu;
-}
     void applyDefaultAltitudes(std::vector<UAVSnapshot>& uavs, const Vec2& basePosition) {
     for (auto& u : uavs) {
         if (u.altitude > 0.0) continue; // Core gerçek irtifa verirse dokunma
@@ -181,12 +71,10 @@ GuiUAVSnapshot convertUav(const UAVSnapshot& cu) {
     gu.battery = cu.batteryPct;
 
     switch (cu.flightMode) {
-        case FlightMode::Idle:           gu.mode = GuiFlightMode::Idle; break;
-        case FlightMode::FollowingRoute: gu.mode = GuiFlightMode::FollowingRoute; break;
-        case FlightMode::Evading:        gu.mode = GuiFlightMode::Evading; break;
-        case FlightMode::ReturningHome:  gu.mode = GuiFlightMode::ReturningHome; break;
-        case FlightMode::Completed:      gu.mode = GuiFlightMode::Completed; break;
-        case FlightMode::Emergency:      gu.mode = GuiFlightMode::Emergency; break;
+        case FlightMode::Evading:       gu.mode = GuiFlightMode::Evading; break;
+        case FlightMode::ReturningHome: gu.mode = GuiFlightMode::ReturningHome; break;
+        case FlightMode::Emergency:     gu.mode = GuiFlightMode::Emergency; break;
+        default:                        gu.mode = GuiFlightMode::Moving; break;
     }
 
     switch (cu.commStatus) {
@@ -211,23 +99,15 @@ void appendZones(GuiWorldSnapshot& gw,
     for (const auto& t : threats) {
         ZoneSnapshot z;
         z.id = zoneId++;
-        z.sourceId = t.id.empty()
-            ? QStringLiteral("radar#%1").arg(z.id)
-            : QStringLiteral("radar:%1").arg(QString::fromStdString(t.id));
         z.type = ZoneType::Radar;
-        z.shape = ZoneShapeType::Circle;
         z.center = QPointF(t.center.x, t.center.y);
         z.radius = t.radius;
-        z.cost = t.cost;
         gw.zones.push_back(z);
     }
 
     for (const auto& nfz : noFlyZones) {
         ZoneSnapshot z;
         z.id = zoneId++;
-        z.sourceId = nfz.id.empty()
-            ? QStringLiteral("nofly#%1").arg(z.id)
-            : QStringLiteral("nofly:%1").arg(QString::fromStdString(nfz.id));
         z.type = ZoneType::NoFly;
         if (nfz.shape == ZoneShape::Rectangle) {
             z.shape = ZoneShapeType::Rectangle;
@@ -238,8 +118,6 @@ void appendZones(GuiWorldSnapshot& gw,
             z.shape = ZoneShapeType::Circle;
             z.center = QPointF(nfz.position.x, nfz.position.y);
             z.radius = nfz.radius;
-            z.rect = QRectF(nfz.position.x - nfz.radius, nfz.position.y - nfz.radius,
-                            2.0 * nfz.radius, 2.0 * nfz.radius);
         }
         gw.zones.push_back(z);
     }
@@ -250,21 +128,7 @@ void appendObstacles(GuiWorldSnapshot& gw, const std::vector<ZoneSpec>& obstacle
     for (const auto& o : obstacles) {
         ObstacleSnapshot ob;
         ob.id = obsId++;
-        ob.sourceId = o.id.empty()
-            ? QStringLiteral("obs#%1").arg(ob.id)
-            : QStringLiteral("obs:%1").arg(QString::fromStdString(o.id));
-        if (o.shape == ZoneShape::Circle) {
-            ob.shape = ZoneShapeType::Circle;
-            ob.center = QPointF(o.position.x, o.position.y);
-            ob.radius = o.radius;
-            ob.rect = QRectF(o.position.x - o.radius, o.position.y - o.radius,
-                             2.0 * o.radius, 2.0 * o.radius);
-        } else {
-            ob.shape = ZoneShapeType::Rectangle;
-            ob.rect = QRectF(o.position.x, o.position.y, o.width, o.height);
-            ob.center = ob.rect.center();
-            ob.radius = 0.0;
-        }
+        ob.rect = QRectF(o.position.x, o.position.y, o.width, o.height);
         gw.obstacles.push_back(ob);
     }
 }
@@ -340,29 +204,55 @@ Scenario CoreEngineAdapter::makeDefaultScenario() {
     return s;
 }
 
+void CoreEngineAdapter::syncNavigationMap(const WorldSnapshot& world) {
+    if (world.mapRevision > knownRevision_) {
+        navigation_.onMapChanged({
+            world.mapRevision,
+            world.threats,
+            world.obstacles,
+            world.noFlyZones
+        });
+        knownRevision_ = world.mapRevision;
+    }
+}
+
 void CoreEngineAdapter::rebuildEngine() {
+    knownRevision_ = 0;
     nextZoneId_ = 1;
-    runtime_ = std::make_unique<NavigationRuntime>(scenario_);
+    navigation_.configureFromScenario(scenario_);
+
+    engine_ = std::make_unique<SimulationEngine>(
+        scenario_,
+        [this](const WorldSnapshot& world, const UAVSnapshot& uav) {
+            syncNavigationMap(world);
+            return navigation_.planPath(uav.position, uav.target);
+        }
+    );
+
+    const auto snap = engine_->getSnapshot();
+    const auto conns = navigation_.analyzeConnections(snap);
+    engine_->applyCommStatusUpdates(conns);
 
     replayController_.exitReplay();
     recorder_.clear();
     recorder_.startRecording();
-    recorder_.recordIfDue(runtime_->getSnapshot());
+    recorder_.recordIfDue(getCoreSnapshot());
 }
 
 void CoreEngineAdapter::start() {
     if (replayController_.isInReplayMode()) {
         replayController_.exitReplay();
     }
-    runtime_->start();
+    recorder_.startRecording();
+    engine_->start();
 }
 
 void CoreEngineAdapter::pause() {
-    runtime_->pause();
+    engine_->pause();
 }
 
 bool CoreEngineAdapter::isRunning() const {
-    return runtime_ && runtime_->isRunning();
+    return engine_->isRunning();
 }
 
 void CoreEngineAdapter::reset() {
@@ -370,18 +260,30 @@ void CoreEngineAdapter::reset() {
 }
 
 void CoreEngineAdapter::step(double dt) {
-    if (!runtime_ || !runtime_->isRunning()) return;
+    if (!engine_->isRunning()) return;
+
     try {
-        runtime_->step(dt);
-        recorder_.recordIfDue(runtime_->getSnapshot());
+        const auto before = engine_->getSnapshot();
+        syncNavigationMap(before);
+
+        const auto conns = navigation_.analyzeConnections(before);
+        engine_->applyCommStatusUpdates(conns);
+
+        const auto relays = navigation_.assignRelayTargets(engine_->getSnapshot());
+        engine_->applyRelayAssignments(relays);
+
+        const auto steering = navigation_.computeSteering(engine_->getSnapshot(), dt);
+        engine_->step(dt, steering);
+
+        const auto after = engine_->getSnapshot();
+        engine_->applyCommStatusUpdates(navigation_.analyzeConnections(after));
+        recorder_.recordIfDue(getCoreSnapshot());
     } catch (const std::exception& ex) {
         qWarning() << "CoreEngineAdapter::step error:" << ex.what();
     }
 }
 
-GuiWorldSnapshot CoreEngineAdapter::convertToGuiSnapshot(
-    const WorldSnapshot& cw,
-    const FormationStatus* formationStatus) const {
+GuiWorldSnapshot CoreEngineAdapter::convertToGuiSnapshot(const WorldSnapshot& cw) const {
     GuiWorldSnapshot gw;
     gw.width = cw.map.width;
     gw.height = cw.map.height;
@@ -390,44 +292,99 @@ GuiWorldSnapshot CoreEngineAdapter::convertToGuiSnapshot(
     gw.baseCommRange = cw.base.commRange;
 
     for (const auto& cu : cw.uavs) {
-        gw.uavs.push_back(convertUav(cu, cw.base.position));
+        gw.uavs.push_back(convertUav(cu));
     }
     appendZones(gw, cw.threats, cw.noFlyZones);
     appendObstacles(gw, cw.obstacles);
+    return gw;
+}
 
-    if (formationStatus) {
-        gw.hasFormationStatus = true;
-        gw.formationStatus.selected = formationTypeToQString(formationStatus->selected);
-        gw.formationStatus.applied = formationTypeToQString(formationStatus->applied);
-        for (int id : formationStatus->members) {
-            gw.formationStatus.members.push_back(id);
+GuiWorldSnapshot CoreEngineAdapter::convertFrameToGuiSnapshot(const RecordedFrame& frame) const {
+    GuiWorldSnapshot gw;
+    gw.width = scenario_.map.width;
+    gw.height = scenario_.map.height;
+    gw.simTime = frame.timestampSec;
+    gw.basePosition = QPointF(scenario_.base.position.x, scenario_.base.position.y);
+    gw.baseCommRange = scenario_.base.commRange;
+
+    for (const auto& cu : frame.uavs) {
+        GuiUAVSnapshot gu = convertUav(cu);
+        if (gu.commRange <= 0.0) {
+            for (const auto& spec : scenario_.uavs) {
+                if (spec.id == gu.id) {
+                    gu.commRange = spec.commRange;
+                    break;
+                }
+            }
         }
-        gw.formationStatus.reason = QString::fromStdString(formationStatus->reason);
-    } else {
-        gw.hasFormationStatus = false;
-        gw.formationStatus.selected = formationTypeToQString(cw.formation);
-        gw.formationStatus.applied = QStringLiteral("None");
+        gw.uavs.push_back(std::move(gu));
     }
+    appendZones(gw, frame.threats, frame.noFlyZones);
+    appendObstacles(gw, scenario_.obstacles);
     return gw;
 }
 
 WorldSnapshot CoreEngineAdapter::getCoreSnapshot() const {
-    return runtime_->getSnapshot();
+    WorldSnapshot snap = engine_->getSnapshot();
+    applyDefaultAltitudes(snap);
+    return snap;
 }
 
 GuiWorldSnapshot CoreEngineAdapter::getSnapshot() const {
-    const WorldSnapshot cw = runtime_->getSnapshot();
-    const FormationStatus fs = runtime_->formationStatus();
-    return convertToGuiSnapshot(cw, &fs);
+    return convertToGuiSnapshot(getCoreSnapshot());
 }
 
 std::optional<RecordedFrame> CoreEngineAdapter::currentReplayFrame() const {
-    return replayController_.currentFrame();
+    auto frame = replayController_.currentFrame();
+    if (frame.has_value()) {
+        applyDefaultAltitudes(frame->uavs, scenario_.base.position);
+    }
+    return frame;
 }
 
-QString CoreEngineAdapter::currentFormation() const {
-    if (!runtime_) return QStringLiteral("None");
-    return formationTypeToQString(runtime_->getSnapshot().formation);
+void CoreEngineAdapter::setTarget(int uavId, const QPointF& point) {
+    try {
+        engine_->setTarget(uavId, {point.x(), point.y()});
+    } catch (const std::exception& ex) {
+        qWarning() << "setTarget error:" << ex.what();
+    }
+}
+
+void CoreEngineAdapter::addThreat(const ZoneSnapshot& zone) {
+    try {
+        ThreatZone t;
+        t.id = "gui-radar-" + std::to_string(nextZoneId_++);
+        t.center = {zone.center.x(), zone.center.y()};
+        t.radius = zone.radius;
+        t.cost = 50.0;
+        engine_->addThreat(t);
+    } catch (const std::exception& ex) {
+        qWarning() << "addThreat error:" << ex.what();
+    }
+}
+
+void CoreEngineAdapter::addNoFlyZone(const ZoneSnapshot& zone) {
+    try {
+        ZoneSpec z;
+        z.id = "gui-nofly-" + std::to_string(nextZoneId_++);
+        z.shape = ZoneShape::Circle;
+        z.position = {zone.center.x(), zone.center.y()};
+        z.radius = zone.radius;
+        engine_->addNoFlyZone(z);
+    } catch (const std::exception& ex) {
+        qWarning() << "addNoFlyZone error:" << ex.what();
+    }
+}
+
+void CoreEngineAdapter::setFormation(const QString& formation) {
+    FormationType f = FormationType::None;
+    if (formation.contains("V", Qt::CaseInsensitive)) {
+        f = FormationType::V;
+    } else if (formation.contains("Circle", Qt::CaseInsensitive) ||
+               formation.contains("Daire", Qt::CaseInsensitive)) {
+        f = FormationType::Circle;
+    }
+    engine_->changeFormation(f);
 }
 
 bool CoreEngineAdapter::loadScenario(const QString& filePath, QString& errorOut) {
@@ -454,103 +411,16 @@ bool CoreEngineAdapter::loadScenario(const QString& filePath, QString& errorOut)
 std::size_t CoreEngineAdapter::replayFrameCount() const {
     return recorder_.frameCount();
 }
-GuiWorldSnapshot CoreEngineAdapter::convertFrameToGuiSnapshot(const RecordedFrame& frame) const {
-    GuiWorldSnapshot gw;
-    gw.width = scenario_.map.width;
-    gw.height = scenario_.map.height;
-    gw.simTime = frame.timestampSec;
-    gw.basePosition = QPointF(scenario_.base.position.x, scenario_.base.position.y);
-    gw.baseCommRange = scenario_.base.commRange;
-
-    for (const auto& cu : frame.uavs) {
-        GuiUAVSnapshot gu = convertUav(cu, scenario_.base.position);
-        if (gu.commRange <= 0.0) {
-            for (const auto& spec : scenario_.uavs) {
-                if (spec.id == gu.id) {
-                    gu.commRange = spec.commRange;
-                    break;
-                }
-            }
-        }
-        gw.uavs.push_back(std::move(gu));
-    }
-    appendZones(gw, frame.threats, frame.noFlyZones);
-    appendObstacles(gw, scenario_.obstacles);
-    gw.hasFormationStatus = false;
-    gw.formationStatus.selected = currentFormation();
-    gw.formationStatus.applied = QStringLiteral("None");
-    return gw;
-}
-
-void CoreEngineAdapter::setTarget(int uavId, const QPointF& point) {
-    try {
-        runtime_->setTarget(uavId, {point.x(), point.y()});
-    } catch (const std::exception& ex) {
-        qWarning() << "setTarget error:" << ex.what();
-    }
-}
-
-void CoreEngineAdapter::addThreat(const ZoneSnapshot& zone) {
-    try {
-        ThreatZone t;
-        t.id = "gui-radar-" + std::to_string(nextZoneId_++);
-        t.center = {zone.center.x(), zone.center.y()};
-        t.radius = zone.radius;
-        t.cost = (zone.cost > 0.0) ? zone.cost : 50.0;
-        runtime_->addThreat(t);
-    } catch (const std::exception& ex) {
-        qWarning() << "addThreat error:" << ex.what();
-    }
-}
-
-void CoreEngineAdapter::addNoFlyZone(const ZoneSnapshot& zone) {
-    try {
-        ZoneSpec z;
-        z.id = "gui-nofly-" + std::to_string(nextZoneId_++);
-        if (zone.shape == ZoneShapeType::Rectangle) {
-            z.shape = ZoneShape::Rectangle;
-            z.position = {zone.rect.x(), zone.rect.y()};
-            z.width = zone.rect.width();
-            z.height = zone.rect.height();
-        } else {
-            z.shape = ZoneShape::Circle;
-            z.position = {zone.center.x(), zone.center.y()};
-            z.radius = zone.radius;
-        }
-        runtime_->addNoFlyZone(z);
-    } catch (const std::exception& ex) {
-        qWarning() << "addNoFlyZone error:" << ex.what();
-    }
-}
-
-void CoreEngineAdapter::setFormation(const QString& formation) {
-    FormationType f = FormationType::None;
-    if (formation.contains("V", Qt::CaseInsensitive)) {
-        f = FormationType::V;
-    } else if (formation.contains("Circle", Qt::CaseInsensitive) ||
-               formation.contains("Daire", Qt::CaseInsensitive)) {
-        f = FormationType::Circle;
-    }
-    runtime_->changeFormation(f);
-}
 
 bool CoreEngineAdapter::enterReplayMode() {
-    runtime_->pause();
-    if (replayController_.isInReplayMode()) {
-        return true;
-    }
-    if (!replayController_.enterReplay()) {
-        return false;
-    }
-    const std::size_t count = recorder_.frameCount();
-    if (count > 0) {
-        replayController_.seek(count - 1);
-    }
-    return true;
+    engine_->pause();
+    recorder_.stopRecording();
+    return replayController_.enterReplay();
 }
 
 void CoreEngineAdapter::exitReplayMode() {
     replayController_.exitReplay();
+    recorder_.startRecording();
 }
 
 bool CoreEngineAdapter::isInReplayMode() const {
@@ -564,14 +434,15 @@ bool CoreEngineAdapter::seekReplay(std::size_t frameIndex) {
     return replayController_.seek(frameIndex);
 }
 
-std::size_t CoreEngineAdapter::currentReplayIndex() const {
-    return replayController_.currentIndex();
+QString CoreEngineAdapter::currentFormation() const {
+    if (!engine_) return QStringLiteral("None");
+    switch (engine_->getSnapshot().formation) {
+        case FormationType::V:      return QStringLiteral("V-Formation");
+        case FormationType::Circle: return QStringLiteral("Circle");
+        case FormationType::None:
+        default:                    return QStringLiteral("None");
+    }
 }
-
-std::optional<RecordedFrame> CoreEngineAdapter::replayFrameAt(std::size_t index) const {
-    return recorder_.frameAt(index);
-}
-
 
 std::optional<GuiWorldSnapshot> CoreEngineAdapter::currentReplaySnapshot() const {
     const auto frame = currentReplayFrame();
