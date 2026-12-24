@@ -61,4 +61,8 @@ void RadarSweepWidget::paintEvent(QPaintEvent*) {
             p.drawEllipse(blip, 3.0, 3.0);
         }
     }
+    p.setPen(QColor(148, 163, 184));
+    p.setFont(QFont("Segoe UI", 8));
+    p.drawText(rect().adjusted(6, 4, -6, -4), Qt::AlignTop | Qt::AlignLeft,
+                QStringLiteral("Filo Görünümü (Harita Konumları)"));
 }

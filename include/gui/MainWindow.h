@@ -1,6 +1,9 @@
 #ifndef AEROGRID_MAINWINDOW_H
 #define AEROGRID_MAINWINDOW_H
 
+#include <cstddef>
+#include <optional>
+
 #include <QMainWindow>
 #include <QSlider>
 #include <QStandardItemModel>
@@ -17,6 +20,7 @@
 #include "telemetry/ChartDashboard.h"
 #include "telemetry/TelemetryTableModel.h"
 #endif
+class CoreEngineAdapter;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -31,6 +35,11 @@ private slots:
     void onReplaySliderChanged(int index);
 
 private:
+    void rebuildChartUpToFrame(const CoreEngineAdapter* adapter, std::size_t targetIdx);
+
+    bool wasInReplayMode_ = false;
+    std::optional<std::size_t> lastChartReplayIndex_;
+
     void applyDarkTheme();
     void setupUi();
     void renderSnapshot(const GuiWorldSnapshot& s);
