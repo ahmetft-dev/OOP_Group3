@@ -71,7 +71,32 @@ int main() {
 
         world.uavs[0].flightMode = FlightMode::Idle;
         world.uavs[0].relayAssignedUavId = 2;
-        check(coordinator.assignTargets(world).empty(), "Already assigned relay skipped");
+        // Core stores the ordered hover point as the relay's current target.
+        world.uavs[0].target = *assignments[0].target;
+        check(coordinator.assignTargets(world).empty(), "Working assignment gets no new order");
+
+        const auto isCancel = [](const std::vector<RelayAssignment>& orders) {
+            return orders.size() == 1 && orders[0].relayUavId == 1 &&
+                   !orders[0].assignedUavId && !orders[0].target;
+        };
+        world.uavs[1].position = {90.0, 60.0};
+        world.base.commRange = 120.0;
+        world.uavs[1].commRange = 120.0;
+        check(isCancel(coordinator.assignTargets(world)), "Released once the direct link works");
+        world.uavs[1].position = {129.0, 60.0};
+        check(coordinator.assignTargets(world).empty(), "No release at the very edge of range");
+        world.base.commRange = 75.0;
+        world.uavs[1].commRange = 85.0;
+
+        world.uavs[1].position = {140.0, 110.0};
+        const auto moved = coordinator.assignTargets(world);
+        check(moved.size() == 1 && moved[0].assignedUavId == 2 && moved[0].target &&
+              moved[0].target->distanceTo(*assignments[0].target) > 1.0,
+              "Relay follows a target that left the planned chain");
+
+        world.uavs[1].position = {290.0, 60.0};
+        check(isCancel(coordinator.assignTargets(world)), "Unreachable target releases the relay");
+        world.uavs[1].position = {150.0, 60.0};
 
         world.uavs[0].relayAssignedUavId.reset();
         world.uavs[1].position = {290.0, 60.0};

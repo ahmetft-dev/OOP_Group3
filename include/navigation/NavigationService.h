@@ -33,6 +33,8 @@ public:
     std::vector<CommStatusUpdate> analyzeConnections(const WorldSnapshot& world);
     std::vector<RelayAssignment> assignRelayTargets(const WorldSnapshot& world);
     const FormationStatus& lastFormationStatus() const noexcept { return lastFormationStatus_; }
+    // UAVs hovering because another finished mission occupies their target.
+    const std::vector<int>& waitingUavIds() const noexcept { return waitingUavIds_; }
 
 private:
     std::unique_ptr<DynamicReplanner> replanner_;
@@ -54,6 +56,7 @@ private:
     std::vector<FormationGoal> previousActiveFormationGoals_;
     std::vector<FormationGoal> releasedIndividualGoals_;
     FormationStatus lastFormationStatus_;
+    std::vector<int> waitingUavIds_;
     CommNetworkGraph communications_;
     RelayCoordinator relay_;
 };

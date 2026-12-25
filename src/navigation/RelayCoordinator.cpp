@@ -39,11 +39,188 @@ bool RelayCoordinator::isValidTarget(const WorldSnapshot& world, Vec2 position) 
            std::none_of(world.noFlyZones.begin(), world.noFlyZones.end(), blocked);
 }
 
+namespace {
+// Cancel only when the link survives without the relay with this much to spare,
+// so a target hovering at the range edge does not cause a stream of new orders.
+constexpr double releaseRangeFactor = 0.9;
+
+struct Placement {
+    double travel = std::numeric_limits<double>::infinity();
+    Vec2 position;
+};
+
+// Nearest legal hover point from which `relay` would reconnect `target`.
+Placement placeRelay(const WorldSnapshot& world, const std::vector<CommStatusUpdate>& current,
+                     std::size_t i, std::size_t j) {
+    CommNetworkGraph network;
+    const std::size_t count = world.uavs.size();
+    const auto& target = world.uavs[i];
+    const auto& relay = world.uavs[j];
+    Placement best;
+    for (std::size_t k = 0; k <= count; ++k) {
+        if (k == i || k == j) {
+            continue;
+        }
+
+        Vec2 anchor;
+        double anchorRange = 0.0;
+
+        if (k == count) {
+            anchor = world.base.position;
+            anchorRange = world.base.commRange;
+        } else {
+            const auto& upstream = world.uavs[k];
+
+            if (upstream.type != UAVType::Relay ||
+                current[k].status == CommStatus::Disconnected) {
+                continue;
+            }
+
+            anchor = upstream.position;
+            anchorRange = upstream.commRange;
+        }
+
+        const double firstRange = std::min(anchorRange, relay.commRange);
+        const double secondRange = std::min(relay.commRange, target.commRange);
+
+        if (firstRange <= 0.0 || secondRange <= 0.0) {
+            continue;
+        }
+
+        const Vec2 direction = target.position - anchor;
+        const double distance = direction.length();
+
+        if (distance < 1e-9 || !std::isfinite(distance)) {
+            continue;
+        }
+
+        const double lower = std::max(0.0, 1.0 - secondRange / distance);
+        const double upper = std::min(1.0, firstRange / distance);
+
+        if (lower > upper) {
+            continue;
+        }
+
+        const Vec2 relative = relay.position - anchor;
+        const double projection = (relative.x * direction.x + relative.y * direction.y) / (distance * distance);
+        const double nearest = std::clamp(projection, lower, upper);
+        const double middle = (lower + upper) * 0.5;
+
+        const std::array<double, 5> samples{
+            nearest, middle, lower, upper, lower + (upper - lower) * 0.1
+        };
+
+        for (double t : samples) {
+            const Vec2 position = anchor + direction * t;
+
+            if (!RelayCoordinator::isValidTarget(world, position)) {
+                continue;
+            }
+
+            WorldSnapshot predicted = world;
+            predicted.uavs[j].position = position;
+
+            const auto updated = network.analyzeConnections(predicted);
+
+            if (updated[i].status == CommStatus::Disconnected) {
+                continue;
+            }
+
+            bool preserved = true;
+
+            for (std::size_t n = 0; n < count; ++n) {
+                if (current[n].status != CommStatus::Disconnected &&
+                    updated[n].status == CommStatus::Disconnected) {
+                    preserved = false;
+                    break;
+                }
+            }
+
+            if (!preserved) {
+                continue;
+            }
+
+            const double travelDistance = relay.position.distanceTo(position);
+
+            if (travelDistance < best.travel) {
+                best = {travelDistance, position};
+            }
+        }
+    }
+
+    return best;
+}
+
+bool canServe(const UAVSnapshot& relay, double minBatteryPct) {
+    return std::isfinite(relay.batteryPct) && relay.batteryPct > minBatteryPct &&
+           std::isfinite(relay.maxSpeed) && relay.maxSpeed > 0.0 &&
+           relay.flightMode != FlightMode::ReturningHome &&
+           relay.flightMode != FlightMode::Emergency;
+}
+} // namespace
+
 std::vector<RelayAssignment> RelayCoordinator::assignTargets(const WorldSnapshot& world) const {
     CommNetworkGraph network;
     const auto current = network.analyzeConnections(world);
 
     const std::size_t count = world.uavs.size();
+    std::vector<RelayAssignment> orders;
+
+    // Re-evaluate running assignments: release, move, or leave alone.
+    for (std::size_t j = 0; j < count; ++j) {
+        const auto& relay = world.uavs[j];
+        if (relay.type != UAVType::Relay || !relay.relayAssignedUavId.has_value() ||
+            relay.flightMode == FlightMode::ReturningHome ||
+            relay.flightMode == FlightMode::Emergency) {
+            continue;
+        }
+        const RelayAssignment cancel{relay.id, std::nullopt, std::nullopt};
+        std::size_t i = 0;
+        while (i < count && world.uavs[i].id != *relay.relayAssignedUavId) {
+            ++i;
+        }
+        if (i == count) {
+            orders.push_back(cancel);
+            continue;
+        }
+
+        // Would anyone lose the link if this relay stopped serving?
+        WorldSnapshot without = world;
+        for (auto& uav : without.uavs) {
+            uav.commRange *= releaseRangeFactor;
+        }
+        without.base.commRange *= releaseRangeFactor;
+        without.uavs[j].commRange = 0.0;
+        const auto released = network.analyzeConnections(without);
+        bool needed = released[i].status == CommStatus::Disconnected;
+        for (std::size_t n = 0; n < count; ++n) {
+            if (n != j && current[n].status != CommStatus::Disconnected &&
+                released[n].status == CommStatus::Disconnected) {
+                needed = true;
+            }
+        }
+        if (!needed) {
+            orders.push_back(cancel);
+            continue;
+        }
+
+        // The ordered destination still works: do not issue new orders.
+        WorldSnapshot arrived = world;
+        arrived.uavs[j].position = relay.target;
+        if (canServe(relay, minBatteryPct_) &&
+            network.analyzeConnections(arrived)[i].status != CommStatus::Disconnected) {
+            continue;
+        }
+
+        const Placement next = canServe(relay, minBatteryPct_)
+            ? placeRelay(world, current, i, j) : Placement{};
+        if (std::isfinite(next.travel)) {
+            orders.push_back({relay.id, world.uavs[i].id, next.position});
+        } else if (current[i].status == CommStatus::Disconnected) {
+            orders.push_back(cancel);   // no legal position can help any more
+        }
+    }
+
     double bestDistance = std::numeric_limits<double>::infinity();
     std::optional<RelayAssignment> best;
 
@@ -54,15 +231,10 @@ std::vector<RelayAssignment> RelayCoordinator::assignTargets(const WorldSnapshot
             continue;
         }
 
-        bool alreadyAssigned = false;
-
-        for (const auto& uav : world.uavs) {
-            if (uav.type == UAVType::Relay && uav.relayAssignedUavId == target.id) {
-                alreadyAssigned = true;
-                break;
-            }
-        }
-
+        const bool alreadyAssigned = std::any_of(world.uavs.begin(), world.uavs.end(),
+            [&target](const UAVSnapshot& uav) {
+                return uav.type == UAVType::Relay && uav.relayAssignedUavId == target.id;
+            });
         if (alreadyAssigned) {
             continue;
         }
@@ -72,117 +244,21 @@ std::vector<RelayAssignment> RelayCoordinator::assignTargets(const WorldSnapshot
 
             if (i == j || relay.type != UAVType::Relay ||
                 current[j].status == CommStatus::Disconnected ||
-                relay.relayAssignedUavId.has_value()) {
+                relay.relayAssignedUavId.has_value() || !canServe(relay, minBatteryPct_)) {
                 continue;
             }
 
-            if (!std::isfinite(relay.batteryPct) || relay.batteryPct <= minBatteryPct_ ||
-                !std::isfinite(relay.maxSpeed) || relay.maxSpeed <= 0.0) {
-                continue;
-            }
-
-            if (relay.flightMode == FlightMode::ReturningHome ||
-                relay.flightMode == FlightMode::Emergency ) {
-                continue;
-            }
-
-            for (std::size_t k = 0; k <= count; ++k) {
-                if (k == i || k == j) {
-                    continue;
-                }
-
-                Vec2 anchor;
-                double anchorRange = 0.0;
-
-                if (k == count) {
-                    anchor = world.base.position;
-                    anchorRange = world.base.commRange;
-                } else {
-                    const auto& upstream = world.uavs[k];
-
-                    if (upstream.type != UAVType::Relay ||
-                        current[k].status == CommStatus::Disconnected) {
-                        continue;
-                    }
-
-                    anchor = upstream.position;
-                    anchorRange = upstream.commRange;
-                }
-
-                const double firstRange = std::min(anchorRange, relay.commRange);
-                const double secondRange = std::min(relay.commRange, target.commRange);
-
-                if (firstRange <= 0.0 || secondRange <= 0.0) {
-                    continue;
-                }
-
-                const Vec2 direction = target.position - anchor;
-                const double distance = direction.length();
-
-                if (distance < 1e-9 || !std::isfinite(distance)) {
-                    continue;
-                }
-
-                const double lower = std::max(0.0, 1.0 - secondRange / distance);
-                const double upper = std::min(1.0, firstRange / distance);
-
-                if (lower > upper) {
-                    continue;
-                }
-
-                const Vec2 relative = relay.position - anchor;
-                const double projection = (relative.x * direction.x + relative.y * direction.y) / (distance * distance);
-                const double nearest = std::clamp(projection, lower, upper);
-                const double middle = (lower + upper) * 0.5;
-
-                const std::array<double, 5> samples{
-                    nearest, middle, lower, upper, lower + (upper - lower) * 0.1
-                };
-
-                for (double t : samples) {
-                    const Vec2 position = anchor + direction * t;
-
-                    if (!isValidTarget(world, position)) {
-                        continue;
-                    }
-
-                    WorldSnapshot predicted = world;
-                    predicted.uavs[j].position = position;
-
-                    const auto updated = network.analyzeConnections(predicted);
-
-                    if (updated[i].status == CommStatus::Disconnected) {
-                        continue;
-                    }
-
-                    bool preserved = true;
-
-                    for (std::size_t n = 0; n < count; ++n) {
-                        if (current[n].status != CommStatus::Disconnected &&
-                            updated[n].status == CommStatus::Disconnected) {
-                            preserved = false;
-                            break;
-                        }
-                    }
-
-                    if (!preserved) {
-                        continue;
-                    }
-
-                    const double travelDistance = relay.position.distanceTo(position);
-
-                    if (travelDistance < bestDistance) {
-                        bestDistance = travelDistance;
-                        best = RelayAssignment{relay.id, target.id, position};
-                    }
-                }
+            const Placement placement = placeRelay(world, current, i, j);
+            if (placement.travel < bestDistance) {
+                bestDistance = placement.travel;
+                best = RelayAssignment{relay.id, target.id, placement.position};
             }
         }
     }
 
     if (best.has_value()) {
-        return {*best};
+        orders.push_back(*best);
     }
 
-    return {};
+    return orders;
 }
