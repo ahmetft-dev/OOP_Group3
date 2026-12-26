@@ -26,12 +26,14 @@ class NavigationService {
 public:
     void configureFromScenario(const Scenario& scenario);
 
-    PathResult planPath(Vec2 start, Vec2 goal);
+    // `hovering`: aircraft holding position that the route should go around.
+    PathResult planPath(Vec2 start, Vec2 goal, const std::vector<Vec2>& hovering = {});
     void onMapChanged(const MapChange& change);
 
     std::vector<SteeringCommand> computeSteering(const WorldSnapshot& world, double dt = 0.05);
     std::vector<CommStatusUpdate> analyzeConnections(const WorldSnapshot& world);
     std::vector<RelayAssignment> assignRelayTargets(const WorldSnapshot& world);
+    RelayReport relayReport(const WorldSnapshot& world) const { return relay_.report(world); }
     const FormationStatus& lastFormationStatus() const noexcept { return lastFormationStatus_; }
     // UAVs hovering because another finished mission occupies their target.
     const std::vector<int>& waitingUavIds() const noexcept { return waitingUavIds_; }

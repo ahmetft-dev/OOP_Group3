@@ -23,6 +23,8 @@ public:
     bool isRunning() const noexcept;
     WorldSnapshot getSnapshot() const;
     const FormationStatus& formationStatus() const noexcept;
+    // Role arrival, delivered service and own-mission completion, per relay.
+    RelayReport relayReport() const { return navigation_.relayReport(engine_.getSnapshot()); }
     const std::vector<int>& waitingUavIds() const noexcept { return navigation_.waitingUavIds(); }
 
     void setTarget(int uavId, Vec2 target);

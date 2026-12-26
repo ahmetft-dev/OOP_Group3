@@ -27,6 +27,19 @@ constexpr double holdSeparation = 20.5;
 constexpr double holdRadius = 55.0;
 constexpr double radarMargin = 4.0;
 constexpr double radarForecastSeconds = 1.5;
+constexpr double hoverBerth = 27.0;  // planning radius around a hovering aircraft
+
+bool passesWithin(const std::vector<Vec2>& route, Vec2 point, double distance) {
+    for (std::size_t i = 1; i < route.size(); ++i) {
+        const Vec2 leg = route[i] - route[i - 1];
+        const Vec2 offset = point - route[i - 1];
+        const double squared = leg.x * leg.x + leg.y * leg.y;
+        const double t = squared > 0.0
+            ? std::clamp((offset.x * leg.x + offset.y * leg.y) / squared, 0.0, 1.0) : 0.0;
+        if (point.distanceTo(route[i - 1] + leg * t) < distance) return true;
+    }
+    return false;
+}
 
 template <class T, class = void> struct HasLandedFlag : std::false_type {};
 template <class T>
@@ -319,7 +332,7 @@ void NavigationService::configureFromScenario(const Scenario& scenario) {
     }
 }
 
-PathResult NavigationService::planPath(Vec2 start, Vec2 goal) {
+PathResult NavigationService::planPath(Vec2 start, Vec2 goal, const std::vector<Vec2>& hovering) {
     if (!replanner_) {
         throw std::logic_error("NavigationService is not configured");
     }
@@ -336,6 +349,25 @@ PathResult NavigationService::planPath(Vec2 start, Vec2 goal) {
         hasClearSegment(routingWorld_, start, goal)) {
         result.waypoints = {start, goal};
         return result;
+    }
+    // A route corner beside a hovering aircraft can never be reached. Replace
+    // such a route, but only when a way around actually exists. An aircraft
+    // already at either end cannot be routed around.
+    std::vector<Vec2> inTheWay;
+    for (const Vec2 point : hovering) {
+        if (result.success && point.distanceTo(start) > hoverBerth &&
+            point.distanceTo(goal) > hoverBerth &&
+            passesWithin(result.waypoints, point, holdSeparation))
+            inTheWay.push_back(point);
+    }
+    if (!inTheWay.empty()) {
+        std::vector<Vec2> centers;
+        for (const Vec2 point : hovering) {
+            if (point.distanceTo(start) > hoverBerth && point.distanceTo(goal) > hoverBerth)
+                centers.push_back(point);
+        }
+        auto around = replanner_->planAround(start, goal, centers, hoverBerth);
+        if (around.success) result = std::move(around);
     }
     auto& waypoints = result.waypoints;
     if (waypoints.size() < 3) {

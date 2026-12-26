@@ -262,3 +262,82 @@ std::vector<RelayAssignment> RelayCoordinator::assignTargets(const WorldSnapshot
 
     return orders;
 }
+
+RelayReport RelayCoordinator::report(const WorldSnapshot& world) const {
+    constexpr double arrivalTolerance = 1.0;
+    CommNetworkGraph network;
+    const auto current = network.analyzeConnections(world);
+    const std::size_t count = world.uavs.size();
+    RelayReport result;
+
+    for (std::size_t j = 0; j < count; ++j) {
+        const auto& relay = world.uavs[j];
+        if (relay.type != UAVType::Relay) {
+            continue;
+        }
+        RelayRole role;
+        role.relayUavId = relay.id;
+        role.assignedUavId = relay.relayAssignedUavId;
+        if (role.assignedUavId) {
+            // While assigned, Core's target is the hover point, so Completed
+            // here would describe the role and never the relay's own mission.
+            role.roleArrived = relay.position.distanceTo(relay.target) <= arrivalTolerance;
+            WorldSnapshot without = world;
+            without.uavs[j].commRange = 0.0;
+            const auto removed = network.analyzeConnections(without);
+            for (std::size_t i = 0; i < count; ++i) {
+                if (world.uavs[i].id == *role.assignedUavId) {
+                    role.providingService =
+                        current[i].status != CommStatus::Disconnected &&
+                        removed[i].status == CommStatus::Disconnected;
+                }
+            }
+        } else {
+            role.missionCompleted = relay.flightMode == FlightMode::Completed;
+        }
+        result.relays.push_back(role);
+    }
+
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& target = world.uavs[i];
+        if (current[i].status != CommStatus::Disconnected) {
+            continue;
+        }
+        bool anyRelay = false;
+        bool anyFree = false;
+        bool anyPlace = false;
+        const UAVSnapshot* assigned = nullptr;
+        for (std::size_t j = 0; j < count; ++j) {
+            const auto& relay = world.uavs[j];
+            if (i == j || relay.type != UAVType::Relay) {
+                continue;
+            }
+            anyRelay = true;
+            if (relay.relayAssignedUavId == target.id) {
+                assigned = &relay;
+            }
+            if (current[j].status != CommStatus::Disconnected &&
+                !relay.relayAssignedUavId && canServe(relay, minBatteryPct_)) {
+                anyFree = true;
+                anyPlace = anyPlace ||
+                    std::isfinite(placeRelay(world, current, i, j).travel);
+            }
+        }
+        std::string reason;
+        if (assigned) {
+            reason = assigned->position.distanceTo(assigned->target) <= arrivalTolerance
+                ? "Assigned relay arrived but the link is still out of range"
+                : "Assigned relay is still on its way";
+        } else if (!anyRelay) {
+            reason = "No relay aircraft";
+        } else if (!anyFree) {
+            reason = "No free relay with a link and enough battery";
+        } else if (!anyPlace) {
+            reason = "No legal relay position within range";
+        } else {
+            reason = "Waiting for relay assignment";
+        }
+        result.unserved.push_back({target.id, reason});
+    }
+    return result;
+}

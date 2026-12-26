@@ -24,6 +24,25 @@ struct HasMissionEvents<T, std::void_t<decltype(std::declval<T>().missionEvents)
     return false;
 }
 
+template <class T, class = void> struct HasLanded : std::false_type {};
+template <class T>
+struct HasLanded<T, std::void_t<decltype(std::declval<T>().landedAtBase)>> : std::true_type {};
+
+// Finished aircraft stay airborne where they are unless Core reports a landing.
+template <class Snapshot>
+std::vector<Vec2> hoveringAround(const Snapshot& world, int selfId) {
+    std::vector<Vec2> points;
+    for (const auto& uav : world.uavs) {
+        if (uav.id == selfId || uav.flightMode != FlightMode::Completed) continue;
+        using Uav = std::decay_t<decltype(uav)>;
+        if constexpr (HasLanded<Uav>::value) {
+            if (uav.landedAtBase) continue;
+        }
+        points.push_back(uav.position);
+    }
+    return points;
+}
+
 template <class S, class Runtime>
 void applyReadyEvents(const S& scenario, Runtime& runtime, std::size_t& next) {
     if constexpr (HasMissionEvents<S>::value) {
@@ -59,7 +78,7 @@ NavigationRuntime::NavigationRuntime(const Scenario& scenario)
       navigation_(),
       engine_(scenario, [this](const WorldSnapshot& world, const UAVSnapshot& uav) {
           synchronizeMap(world);
-          return navigation_.planPath(uav.position, uav.target);
+          return navigation_.planPath(uav.position, uav.target, hoveringAround(world, uav.id));
       }) {
     navigation_.configureFromScenario(initialScenario_);
 }

@@ -11,6 +11,17 @@ PathResult DynamicReplanner::planPath(Vec2 start, Vec2 goal) const {
     return solver_->findPath(start, goal);
 }
 
+PathResult DynamicReplanner::planAround(Vec2 start, Vec2 goal, const std::vector<Vec2>& centers,
+                                        double radius) const {
+    Scenario crowded = scenario_;
+    for (const Vec2 center : centers) {
+        crowded.obstacles.push_back({"hovering", ZoneShape::Circle, center, 0.0, 0.0, radius});
+    }
+    const GridMap grid(crowded);
+    const AStarSolver solver(grid, crowded.radarZones);
+    return solver.findPath(start, goal);
+}
+
 bool DynamicReplanner::onMapChanged(const MapChange& change) {
     if (change.mapRevision <= mapRevision_) {
         return false;
