@@ -9,7 +9,17 @@
 
 namespace {
 
-constexpr double formationGain = 0.4;
+constexpr double formationGain = 0.6;
+// The leader slows as the worst slot error grows, which leaves followers the
+// speed reserve to close it. It never stops outright.
+constexpr double leaderCrawlShare = 0.15;
+constexpr double settledError = 4.0;      // no extra slowdown below this
+constexpr double slowdownRange = 16.0;    // error span from cruise to crawl
+constexpr double axisHoldError = 20.0;    // wait for followers before turning on
+constexpr double slotSpeedShare = 0.8;    // follower speed usable by a turning slot
+constexpr double axisLookahead = 40.0;
+constexpr double axisAcceleration = 0.6;  // radians / second^2, no velocity jumps
+constexpr double pacedRange = 260.0;      // farther members are still gathering
 constexpr double boidsWeight = 0.1;
 constexpr double formationSlewRate = 0.65; // radians / second
 constexpr double fullCircle = 6.28318530717958647692;
@@ -129,8 +139,34 @@ bool entersThreat(const WorldSnapshot& world, Vec2 start, Vec2 end) {
     return std::any_of(world.threats.begin(), world.threats.end(), [&](const ThreatZone& threat) {
         if (start.distanceTo(threat.center) <= threat.radius) return false;
         return intersectsZone(start, end,
-            {"", ZoneShape::Circle, threat.center, 0.0, 0.0, threat.radius + radarMargin});
+            {"", ZoneShape::Circle, threat.center, 0.0, 0.0, threat.radius});
     });
+}
+
+// Radar is costly but passable: a slot inside coverage slides to its edge, so
+// an aircraft that is outside now is not dragged in to keep the shape.
+Vec2 outsideThreats(const WorldSnapshot& world, Vec2 from, Vec2 slot) {
+    for (const auto& threat : world.threats) {
+        if (from.distanceTo(threat.center) <= threat.radius) continue;
+        const double edge = threat.radius + radarMargin;
+        if (slot.distanceTo(threat.center) < edge)
+            slot = threat.center + (slot - threat.center).normalized() * edge;
+    }
+    return slot;
+}
+
+// Drop the part of a velocity that would carry the aircraft into coverage.
+Vec2 slideAroundThreats(const WorldSnapshot& world, Vec2 from, Vec2 velocity) {
+    for (const auto& threat : world.threats) {
+        const double distance = from.distanceTo(threat.center);
+        if (distance <= threat.radius) continue;
+        const Vec2 outward = (from - threat.center).normalized();
+        const double inward = -(velocity.x * outward.x + velocity.y * outward.y);
+        const double allowed =
+            std::max(0.0, distance - threat.radius - radarMargin) / radarForecastSeconds;
+        if (inward > allowed) velocity = velocity + outward * (inward - allowed);
+    }
+    return velocity;
 }
 
 // A shared formation leg may be an identical current target OR a sufficiently
@@ -269,6 +305,7 @@ void NavigationService::configureFromScenario(const Scenario& scenario) {
     routingWorld_.obstacles = scenario.obstacles;
     routingWorld_.noFlyZones = scenario.noFlyZones;
     formationHeading_.reset();
+    formationTurnRate_ = 0.0;
     formationLeaderId_ = -1;
     previousFormation_ = FormationType::None;
     lastFormationStatus_ = {};
@@ -430,6 +467,10 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
     }
     const bool useFormation = world.formation != FormationType::None &&
         formationWorld.uavs.size() >= 2;
+    // Turn rate of the formation axis and the worst follower slot error: they
+    // drive the slot velocity feed-forward and the leader's pace.
+    double axisRate = 0.0;
+    double formationLag = 0.0;
     if (useFormation) {
         if (formationWorld.uavs.size() >= 2) {
             const auto first = std::min_element(
@@ -451,14 +492,12 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
 
             // Both formations follow the route instead of the leader's temporary
             // avoidance heading. A stored axis avoids 90-degree target jumps at turns.
+            // Look a little way down the route: the first grid waypoint may sit
+            // just off to one side and would swing the whole formation.
+            const RouteTrace axisRoute = forwardTrace(*first);
             Vec2 direction{};
-            for (const Vec2& waypoint : first->plannedPath) {
-                const Vec2 candidate = waypoint - first->position;
-                if (std::isfinite(candidate.x) && std::isfinite(candidate.y) &&
-                    candidate.length() > 1e-6) {
-                    direction = candidate;
-                    break;
-                }
+            if (axisRoute.points.size() > 1) {
+                direction = atDistance(axisRoute, axisLookahead) - first->position;
             }
             if (direction.length() <= 1e-6) {
                 direction = first->target - first->position;
@@ -472,11 +511,40 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
             if (!formationHeading_ || formationLeaderId_ != leaderId ||
                 previousFormation_ != world.formation) {
                 formationHeading_ = desiredHeading;
+                formationTurnRate_ = 0.0;
             } else {
                 const double difference = std::remainder(desiredHeading - *formationHeading_, fullCircle);
-                const double maxStep = formationSlewRate * dt;
-                formationHeading_ = std::remainder(
-                    *formationHeading_ + std::clamp(difference, -maxStep, maxStep), fullCircle);
+                // The outermost slot sweeps radius * rate on top of the
+                // leader's motion, which a follower must be able to fly.
+                first->headingRad = *formationHeading_;
+                const FormationController& shape =
+                    world.formation == FormationType::Circle ? circleFormation_ : formation_;
+                double radius = 0.0;
+                double slowest = first->maxSpeed;
+                double lag = 0.0;
+                for (const auto& slot : shape.calculateTargets(formationWorld, leaderId, world.formation)) {
+                    radius = std::max(radius, slot.position.distanceTo(first->position));
+                    for (const auto& member : formationWorld.uavs) {
+                        if (member.id != slot.uavId) continue;
+                        slowest = std::min(slowest, member.maxSpeed);
+                        if (member.position.distanceTo(first->position) <= pacedRange &&
+                            hasClearSegment(world, member.position, slot.position))
+                            lag = std::max(lag, member.position.distanceTo(slot.position));
+                    }
+                }
+                const double feasibleRate = radius > 0.0
+                    ? slotSpeedShare * slowest / radius : formationSlewRate;
+                const double rate = lag > axisHoldError ? 0.0 : std::min(formationSlewRate, feasibleRate);
+                // Ramp the turn in and out so slot velocities stay continuous.
+                const double wanted = std::copysign(std::min(rate,
+                    std::sqrt(2.0 * axisAcceleration * std::abs(difference))), difference);
+                formationTurnRate_ += std::clamp(wanted - formationTurnRate_,
+                    -axisAcceleration * dt, axisAcceleration * dt);
+                double step = formationTurnRate_ * dt;
+                if (std::abs(step) >= std::abs(difference) && step * difference >= 0.0)
+                    step = difference;
+                axisRate = step / dt;
+                formationHeading_ = std::remainder(*formationHeading_ + step, fullCircle);
             }
             formationLeaderId_ = leaderId;
             previousFormation_ = world.formation;
@@ -491,6 +559,7 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
 
     if (!useFormation || formationTargets.empty()) {
         formationHeading_.reset();
+        formationTurnRate_ = 0.0;
         formationLeaderId_ = -1;
         previousFormation_ = FormationType::None;
     }
@@ -503,6 +572,24 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
         for (const auto& member : formationWorld.uavs) {
             formationCruiseSpeed = std::min(formationCruiseSpeed, member.maxSpeed);
         }
+        for (const auto& slot : formationTargets) {
+            for (const auto& member : formationWorld.uavs) {
+                if (member.id != slot.uavId || member.id == leader->id ||
+                    member.position.distanceTo(leader->position) > pacedRange) continue;
+                const Vec2 flown = outsideThreats(world, member.position, slot.position);
+                // A follower that is mostly ahead of its slot gains nothing
+                // from a slower leader: the leader has to come to it.
+                const Vec2 error = flown - member.position;
+                const double ahead = -(error.x * std::cos(*formationHeading_) +
+                                       error.y * std::sin(*formationHeading_));
+                if (ahead < 0.7 * error.length() &&
+                    hasClearSegment(world, member.position, flown))
+                    formationLag = std::max(formationLag, error.length());
+            }
+        }
+        const double pace =
+            1.0 - std::max(0.0, formationLag - settledError) / slowdownRange;
+        formationCruiseSpeed *= std::max(leaderCrawlShare, pace);
     }
 
     // Gather every intent first; traffic is then resolved in one pass so that
@@ -534,19 +621,20 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
                 }
             );
 
-            // Radar is costly but passable: a follower keeps its own planned
-            // route while the formation slot would drag it through coverage.
-            if (target != formationTargets.end() &&
-                hasClearSegment(world, uav.position, target->position) &&
-                !entersThreat(world, uav.position, target->position) &&
-                !entersThreat(world, uav.position, uav.position +
-                    limitSpeed(leader->velocity + (target->position - uav.position) * formationGain,
-                               uav.maxSpeed) * radarForecastSeconds)) {
-                const Vec2 error = target->position - uav.position;
-                intent.preferredVelocity =
-                    limitSpeed(leader->velocity + error * formationGain, uav.maxSpeed);
-                intent.alwaysCommand = true;
-                formationIds.push_back(uav.id);
+            if (target != formationTargets.end()) {
+                // The slot itself moves: with the leader, and around it in a turn.
+                const Vec2 offset = target->position - leader->position;
+                const Vec2 slotVelocity =
+                    leader->velocity + Vec2{-offset.y, offset.x} * axisRate;
+                const Vec2 slot = outsideThreats(world, uav.position, target->position);
+                if (hasClearSegment(world, uav.position, slot) &&
+                    !entersThreat(world, uav.position, slot)) {
+                    intent.preferredVelocity = limitSpeed(slideAroundThreats(
+                        world, uav.position,
+                        slotVelocity + (slot - uav.position) * formationGain), uav.maxSpeed);
+                    intent.alwaysCommand = true;
+                    formationIds.push_back(uav.id);
+                }
             }
         }
 

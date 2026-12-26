@@ -57,6 +57,7 @@ private:
     std::vector<FormationGoal> releasedIndividualGoals_;
     FormationStatus lastFormationStatus_;
     std::vector<int> waitingUavIds_;
+    double formationTurnRate_ = 0.0;  // current turn rate of the formation axis
     CommNetworkGraph communications_;
     RelayCoordinator relay_;
 };

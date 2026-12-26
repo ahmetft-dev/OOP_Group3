@@ -110,3 +110,12 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_test(NAME NavigationMissionEventTest COMMAND mission_event_test)
 set_tests_properties(NavigationMissionEventTest PROPERTIES SKIP_RETURN_CODE 77)
+
+add_executable(formation_geometry_test FormationGeometryTest.cpp)
+target_link_libraries(formation_geometry_test PRIVATE aerogrid_navigation_runtime aerogrid_io)
+target_compile_definitions(formation_geometry_test PRIVATE
+  AEROGRID_CIRCLE_SCENARIO_PATH="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/shared_circle_5uav.json")
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(formation_geometry_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME NavigationFormationGeometryTest COMMAND formation_geometry_test)
