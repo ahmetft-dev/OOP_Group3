@@ -22,9 +22,11 @@ public:
     bool stepForward();
     bool stepBackward();
     bool advance();
+    bool advanceBy(double realElapsedSec);
 
     void setPlaybackSpeed(double speed);
     double playbackSpeed() const;
+    double playbackTimeSec() const;
 
     std::size_t currentIndex() const;
     std::size_t totalFrames() const;
@@ -36,6 +38,7 @@ private:
     bool playing_ = false;
     std::size_t currentIndex_ = 0;
     double playbackSpeed_ = 1.0;
+    double playbackTimeSec_ = 0.0;
 };
 
 #endif // REPLAY_CONTROLLER_H

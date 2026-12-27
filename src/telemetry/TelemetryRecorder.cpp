@@ -49,7 +49,7 @@ bool TelemetryRecorder::recordIfDue(
 
     if (frames_.size() >= maxFrames_)
     {
-        frames_.erase(frames_.begin());
+        frames_.pop_front();
     }
 
     RecordedFrame frame;

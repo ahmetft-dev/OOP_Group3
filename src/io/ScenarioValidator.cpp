@@ -34,6 +34,28 @@ std::vector<std::string> ScenarioValidator::validate(const Scenario &scenario) c
     validateZones(scenario.obstacles, "obstacle", errors);
     validateZones(scenario.noFlyZones, "no_fly_zone", errors);
     validateThreats(scenario, errors);
+
+    std::unordered_set<std::string> allZoneIds;
+    auto checkZoneIdAndCenter = [&](const std::string &id, const Vec2 &pt, const std::string &kind) {
+        if (!id.empty() && !allZoneIds.insert(id).second)
+        {
+            errors.push_back("Duplicate zone id across zone types: " + id + " (" + kind + ")");
+        }
+        if (isFiniteVec(pt) && !isInsideMap(pt, scenario.map))
+        {
+            errors.push_back(kind + " '" + id + "' center/position is outside map bounds.");
+        }
+    };
+    for (const auto &z : scenario.obstacles) checkZoneIdAndCenter(z.id, z.position, "obstacle");
+    for (const auto &z : scenario.noFlyZones) checkZoneIdAndCenter(z.id, z.position, "no_fly_zone");
+    for (const auto &t : scenario.radarZones) checkZoneIdAndCenter(t.id, t.center, "radar_zone");
+
+    if (isFiniteVec(scenario.base.position) && isInsideMap(scenario.base.position, scenario.map) &&
+        isPointBlocked(scenario.base.position, scenario))
+    {
+        errors.push_back("Base position is inside an obstacle or no-fly zone.");
+    }
+
     validateUavs(scenario, errors);
     validateMissionEvents(scenario, errors);
 
@@ -196,13 +218,53 @@ void ScenarioValidator::validateUavs(const Scenario &scenario,
         {
             errors.push_back(prefix + "target position is inside an obstacle or no-fly zone.");
         }
+
+        if (!std::isfinite(u.maxAcceleration) || u.maxAcceleration <= 0.0)
+        {
+            errors.push_back(prefix + "max_acceleration must be finite and positive.");
+        }
+        if (!std::isfinite(u.maxTurnRateRadPerSec) || u.maxTurnRateRadPerSec <= 0.0)
+        {
+            errors.push_back(prefix + "max_turn_rate_rad_per_sec must be finite and positive.");
+        }
+        if (!std::isfinite(u.sensorDuty) || u.sensorDuty < 0.0 || u.sensorDuty > 1.0)
+        {
+            errors.push_back(prefix + "sensor_duty must be between 0 and 1.");
+        }
+        if (!std::isfinite(u.payloadWeightKg) || u.payloadWeightKg < 0.0 ||
+            !std::isfinite(240.0 + u.payloadWeightKg * 20.0))
+        {
+            errors.push_back(prefix + "payload_weight_kg must be finite and non-negative.");
+        }
+        for (std::size_t wpIdx = 0; wpIdx < u.patrolWaypoints.size(); ++wpIdx)
+        {
+            const Vec2 &wp = u.patrolWaypoints[wpIdx];
+            const std::string wpPrefix = prefix + "patrol_waypoints[" + std::to_string(wpIdx) + "] ";
+            if (!isFiniteVec(wp) || !isInsideMap(wp, scenario.map))
+            {
+                errors.push_back(wpPrefix + "is outside map bounds.");
+            }
+            else if (isPointBlocked(wp, scenario))
+            {
+                errors.push_back(wpPrefix + "is inside an obstacle or no-fly zone.");
+            }
+        }
+        for (std::size_t j = 0; j < i; ++j)
+        {
+            if (isFiniteVec(u.position) && isFiniteVec(scenario.uavs[j].position) &&
+                u.position.distanceTo(scenario.uavs[j].position) < 1e-6)
+            {
+                errors.push_back(prefix + "start position overlaps with UAV id=" +
+                                 std::to_string(scenario.uavs[j].id) + ".");
+            }
+        }
     }
 }
 
 bool ScenarioValidator::isInsideMap(const Vec2 &point, const MapSpec &map) const
 {
-    return point.x >= 0.0 && point.x <= map.width &&
-           point.y >= 0.0 && point.y <= map.height;
+    return point.x >= 0.0 && point.x < map.width &&
+           point.y >= 0.0 && point.y < map.height;
 }
 
 bool ScenarioValidator::isPointInZone(const Vec2 &point, const ZoneSpec &zone) const

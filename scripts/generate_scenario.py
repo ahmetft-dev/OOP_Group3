@@ -28,6 +28,31 @@ def point_in_any_zone(x: float, y: float, zones: list[dict], pad: float = 12.0) 
     return any(point_in_zone(x, y, z, pad=pad) for z in zones)
 
 
+def cell_is_clear(
+    x: float,
+    y: float,
+    cell_size: float,
+    blocked_zones: list[dict],
+    extra_pad: float = 4.0,
+) -> bool:
+    pad = max(cell_size * 0.75, 12.0) + extra_pad
+    if point_in_any_zone(x, y, blocked_zones, pad=pad):
+        return False
+    gx = int(x // cell_size)
+    gy = int(y // cell_size)
+    pts = (
+        ((gx + 0.5) * cell_size, (gy + 0.5) * cell_size),
+        (gx * cell_size, gy * cell_size),
+        ((gx + 1) * cell_size, gy * cell_size),
+        (gx * cell_size, (gy + 1) * cell_size),
+        ((gx + 1) * cell_size, (gy + 1) * cell_size),
+    )
+    for px, py in pts:
+        if point_in_any_zone(px, py, blocked_zones, pad=extra_pad):
+            return False
+    return True
+
+
 def sample_safe_point(
     rng: random.Random,
     width: float,
@@ -35,12 +60,23 @@ def sample_safe_point(
     blocked_zones: list[dict],
     margin: float = 30.0,
     max_attempts: int = 500,
+    cell_size: float = 20.0,
+    existing_points: list[dict] | None = None,
+    min_separation: float = 0.0,
 ) -> dict:
+    if width <= 2.0 * margin or height <= 2.0 * margin:
+        raise ValueError("Map dimensions too small for safe sampling margin.")
     for _ in range(max_attempts):
         x = round(rng.uniform(margin, width - margin), 2)
         y = round(rng.uniform(margin, height - margin), 2)
-        if not point_in_any_zone(x, y, blocked_zones):
-            return {"x": x, "y": y}
+        if not (0.0 <= x < width and 0.0 <= y < height):
+            continue
+        if not cell_is_clear(x, y, cell_size, blocked_zones):
+            continue
+        if existing_points and min_separation > 0.0:
+            if any(math.hypot(x - p["x"], y - p["y"]) < min_separation for p in existing_points):
+                continue
+        return {"x": x, "y": y}
     raise RuntimeError("Could not find a safe point outside obstacles and no-fly zones.")
 
 
@@ -98,10 +134,16 @@ def build_scenario(
     formation: str = "None",
     seed: int | None = None,
 ) -> dict:
-    if uav_count <= 0:
-        raise ValueError("uav_count must be positive.")
+    if isinstance(uav_count, bool) or not isinstance(uav_count, int) or uav_count <= 0:
+        raise ValueError("uav_count must be a positive integer.")
     if width <= 120.0 or height <= 120.0 or cell_size <= 0.0:
         raise ValueError("Invalid map dimensions or cell_size.")
+    if obstacle_count < 0 or radar_count < 0 or no_fly_count < 0:
+        raise ValueError("Zone counts must be non-negative.")
+    if formation not in {"None", "V", "Circle"}:
+        raise ValueError(f"Invalid formation: {formation!r}")
+    if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int) or not (0 <= seed <= 4294967295)):
+        raise ValueError("seed must be an integer in [0, 4294967295].")
 
     rng = random.Random(seed)
 
@@ -140,11 +182,19 @@ def build_scenario(
 
     uav_types = ["Recon", "Cargo", "Relay"]
     uavs = []
+    placed_starts: list[dict] = []
     for i in range(uav_count):
         uav_type = uav_types[i % len(uav_types)]
         defaults = UAV_DEFAULTS[uav_type]
-        start_pos = sample_safe_point(rng, width, height, blocked_zones)
-        target_pos = sample_safe_point(rng, width, height, blocked_zones)
+        start_pos = sample_safe_point(
+            rng, width, height, blocked_zones,
+            cell_size=cell_size, existing_points=placed_starts, min_separation=25.0,
+        )
+        placed_starts.append(start_pos)
+        target_pos = sample_safe_point(
+            rng, width, height, blocked_zones,
+            cell_size=cell_size, existing_points=[start_pos], min_separation=max(40.0, 2.0 * cell_size),
+        )
 
         uavs.append(
             {

@@ -140,6 +140,42 @@ namespace
             return false;
         }
 
+        bool parseHex4(unsigned int &value)
+        {
+            if (pos_ + 4 > text_.size()) return false;
+            unsigned int v = 0;
+            for (int i = 0; i < 4; ++i)
+            {
+                const char h = text_[pos_++];
+                v <<= 4;
+                if (h >= '0' && h <= '9') v |= static_cast<unsigned int>(h - '0');
+                else if (h >= 'a' && h <= 'f') v |= static_cast<unsigned int>(h - 'a' + 10);
+                else if (h >= 'A' && h <= 'F') v |= static_cast<unsigned int>(h - 'A' + 10);
+                else return false;
+            }
+            value = v;
+            return true;
+        }
+
+        static void appendUtf8(std::string &out, unsigned int cp)
+        {
+            if (cp <= 0x7Fu) {
+                out.push_back(static_cast<char>(cp));
+            } else if (cp <= 0x7FFu) {
+                out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+                out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+            } else if (cp <= 0xFFFFu) {
+                out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+                out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+                out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+            } else {
+                out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+                out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+                out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+                out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+            }
+        }
+
         bool parseString(std::string &out, std::string &error)
         {
             if (!consume('"'))
@@ -151,9 +187,11 @@ namespace
             while (pos_ < text_.size())
             {
                 const char c = text_[pos_++];
-                if (c == '"')
+                if (c == '"') return true;
+                if (static_cast<unsigned char>(c) < 0x20u)
                 {
-                    return true;
+                    error = "Unescaped control character in string at position " + std::to_string(pos_ - 1);
+                    return false;
                 }
                 if (c == '\\')
                 {
@@ -165,32 +203,41 @@ namespace
                     const char esc = text_[pos_++];
                     switch (esc)
                     {
-                    case '"':
-                        out.push_back('"');
+                    case '"':  out.push_back('"');  break;
+                    case '\\': out.push_back('\\'); break;
+                    case '/':  out.push_back('/');  break;
+                    case 'b':  out.push_back('\b'); break;
+                    case 'f':  out.push_back('\f'); break;
+                    case 'n':  out.push_back('\n'); break;
+                    case 'r':  out.push_back('\r'); break;
+                    case 't':  out.push_back('\t'); break;
+                    case 'u':
+                    {
+                        unsigned int u1 = 0;
+                        if (!parseHex4(u1)) { error = "Invalid \\u escape sequence"; return false; }
+                        if (u1 >= 0xDC00u && u1 <= 0xDFFFu) { error = "Unexpected low surrogate in \\u escape"; return false; }
+                        unsigned int cp = u1;
+                        if (u1 >= 0xD800u && u1 <= 0xDBFFu)
+                        {
+                            if (pos_ + 2 > text_.size() || text_[pos_] != '\\' || text_[pos_ + 1] != 'u')
+                            {
+                                error = "Missing low surrogate after high surrogate";
+                                return false;
+                            }
+                            pos_ += 2;
+                            unsigned int u2 = 0;
+                            if (!parseHex4(u2) || u2 < 0xDC00u || u2 > 0xDFFFu)
+                            {
+                                error = "Invalid low surrogate in \\u escape";
+                                return false;
+                            }
+                            cp = 0x10000u + (((u1 - 0xD800u) << 10) | (u2 - 0xDC00u));
+                        }
+                        appendUtf8(out, cp);
                         break;
-                    case '\\':
-                        out.push_back('\\');
-                        break;
-                    case '/':
-                        out.push_back('/');
-                        break;
-                    case 'b':
-                        out.push_back('\b');
-                        break;
-                    case 'f':
-                        out.push_back('\f');
-                        break;
-                    case 'n':
-                        out.push_back('\n');
-                        break;
-                    case 'r':
-                        out.push_back('\r');
-                        break;
-                    case 't':
-                        out.push_back('\t');
-                        break;
+                    }
                     default:
-                        error = "Unsupported escape sequence at position " + std::to_string(pos_);
+                        error = "Invalid escape sequence '\\" + std::string(1, esc) + "'";
                         return false;
                     }
                 }
@@ -205,19 +252,61 @@ namespace
 
         bool parseNumber(JsonValue &out, std::string &error)
         {
-            const char *start = text_.c_str() + pos_;
-            char *endPtr = nullptr;
-            const double val = std::strtod(start, &endPtr);
-            if (endPtr == start || !std::isfinite(val))
+            const std::size_t numStart = pos_;
+            std::size_t p = pos_;
+            if (p < text_.size() && text_[p] == '-') ++p;
+            if (p >= text_.size()) { error = "Invalid number at position " + std::to_string(numStart); return false; }
+            if (text_[p] == '0')
             {
-                error = "Invalid number at position " + std::to_string(pos_);
+                ++p;
+                if (p < text_.size() && std::isdigit(static_cast<unsigned char>(text_[p])))
+                {
+                    error = "Leading zeros are not allowed in JSON numbers at position " + std::to_string(numStart);
+                    return false;
+                }
+            }
+            else if (text_[p] >= '1' && text_[p] <= '9')
+            {
+                while (p < text_.size() && std::isdigit(static_cast<unsigned char>(text_[p]))) ++p;
+            }
+            else
+            {
+                error = "Invalid number at position " + std::to_string(numStart);
                 return false;
             }
-            pos_ += static_cast<std::size_t>(endPtr - start);
+            if (p < text_.size() && text_[p] == '.')
+            {
+                ++p;
+                if (p >= text_.size() || !std::isdigit(static_cast<unsigned char>(text_[p])))
+                {
+                    error = "Expected digit after decimal point at position " + std::to_string(p);
+                    return false;
+                }
+                while (p < text_.size() && std::isdigit(static_cast<unsigned char>(text_[p]))) ++p;
+            }
+            if (p < text_.size() && (text_[p] == 'e' || text_[p] == 'E'))
+            {
+                ++p;
+                if (p < text_.size() && (text_[p] == '+' || text_[p] == '-')) ++p;
+                if (p >= text_.size() || !std::isdigit(static_cast<unsigned char>(text_[p])))
+                {
+                    error = "Expected digit in exponent at position " + std::to_string(p);
+                    return false;
+                }
+                while (p < text_.size() && std::isdigit(static_cast<unsigned char>(text_[p]))) ++p;
+            }
+            const std::string token = text_.substr(numStart, p - numStart);
+            char *endPtr = nullptr;
+            const double val = std::strtod(token.c_str(), &endPtr);
+            if (endPtr != token.c_str() + token.size() || !std::isfinite(val))
+            {
+                error = "Invalid or non-finite number at position " + std::to_string(numStart);
+                return false;
+            }
+            pos_ = p;
             out.data = val;
             return true;
         }
-
         bool parseArray(JsonValue &out, std::string &error)
         {
             consume('[');
@@ -462,6 +551,7 @@ ScenarioLoadResult ScenarioLoader::loadFromString(const std::string &jsonText) c
     if (const JsonValue *seedVal = findField(root, "seed"); seedVal && !seedVal->isNull())
     {
         if (!seedVal->isNumber() || seedVal->asNumber() < 0.0 ||
+            seedVal->asNumber() > static_cast<double>(std::numeric_limits<unsigned int>::max()) ||
             std::floor(seedVal->asNumber()) != seedVal->asNumber())
         {
             errors.push_back("root: 'seed' must be a non-negative integer");

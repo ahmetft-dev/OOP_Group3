@@ -5,6 +5,7 @@
 #include "telemetry/RecordedFrame.h"
 
 #include <cstddef>
+#include <deque>
 #include <optional>
 #include <vector>
 
@@ -30,7 +31,7 @@ public:
     void clear();
 
 private:
-    std::vector<RecordedFrame> frames_;
+    std::deque<RecordedFrame> frames_;
     double recordIntervalSec_;
     double lastRecordTimeSec_ = 0.0;
     std::size_t maxFrames_;

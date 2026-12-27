@@ -1,6 +1,8 @@
 #include "io/ScenarioValidator.h"
 
-#include <cassert>
+#include <cstdlib>
+#include <iostream>
+#define REQUIRE_TRUE(expr) do { if (!(expr)) { std::cerr << "CHECK FAILED at " << __FILE__ << ":" << __LINE__ << ": " << #expr << "\n"; std::exit(1); } } while (false)
 #include <iostream>
 
 namespace
@@ -64,7 +66,7 @@ int main()
     {
         Scenario valid = makeValidScenario();
         auto errors = validator.validate(valid);
-        assert(errors.empty());
+        REQUIRE_TRUE(errors.empty());
         std::cout << "[PASS] Valid scenario\n";
     }
 
@@ -73,7 +75,7 @@ int main()
         Scenario badVersion = makeValidScenario();
         badVersion.version = 99;
         auto errors = validator.validate(badVersion);
-        assert(!errors.empty());
+        REQUIRE_TRUE(!errors.empty());
         std::cout << "[PASS] Unsupported version rejected (" << errors[0] << ")\n";
     }
 
@@ -82,7 +84,7 @@ int main()
         Scenario dupId = makeValidScenario();
         dupId.uavs[1].id = dupId.uavs[0].id;
         auto errors = validator.validate(dupId);
-        assert(!errors.empty());
+        REQUIRE_TRUE(!errors.empty());
         std::cout << "[PASS] Duplicate UAV ID rejected (" << errors[0] << ")\n";
     }
 
@@ -91,7 +93,7 @@ int main()
         Scenario blocked = makeValidScenario();
         blocked.uavs[0].position = {320.0, 240.0}; // OBS1 (300..380, 200..320) icinde
         auto errors = validator.validate(blocked);
-        assert(!errors.empty());
+        REQUIRE_TRUE(!errors.empty());
         std::cout << "[PASS] UAV starting inside obstacle rejected (" << errors[0] << ")\n";
     }
 
@@ -101,7 +103,7 @@ int main()
         badRadar.radarZones[0].radius = 0.0;
         badRadar.radarZones[0].cost = -10.0;
         auto errors = validator.validate(badRadar);
-        assert(errors.size() >= 2);
+        REQUIRE_TRUE(errors.size() >= 2);
         std::cout << "[PASS] Invalid radar radius/cost rejected (" << errors.size() << " errors)\n";
     }
 
