@@ -403,8 +403,9 @@ try a tighter arc or stop and turn in place at a blocked corner or reversal. Ins
 replacement mission route preserves current velocity, and a changed heading
 can require controlled braking. Final arrival still stops at the exact goal.
 A steering command aimed at an intermediate waypoint can use the same
-braking profile. During avoidance this applies only to a straight step
-before the turn. If the remaining distance
+braking profile. If a slower command arrives too late to stop at a corner,
+the UAV can brake along the checked arc. During avoidance, route following
+applies only to a straight step before the turn. If the remaining distance
 is too short for full braking at the final waypoint, arrival still stops there.
 
 During avoidance, an independent UAV can rejoin the next route leg if it
@@ -473,7 +474,10 @@ step's steering has been calculated. A map revision discards the staged
 route and triggers a new route check. Staging preserves velocity. For a
 direction change Core checks both the braking segment and the connection
 from the stopping point to the first waypoint. The Relay brakes on its
-current heading before turning. Cancellation uses the same route checks.
+current heading before turning. If an intermediate waypoint lies on the
+braking segment, Core plans again from a clear point with room to turn
+or from the stopping point. It validates that route before staging it.
+Cancellation uses the same route checks.
 An unreachable replacement leaves the current mission and velocity in place
 and reports the reason in `routeIssue`. The snapshot contains
 `relayAssignedUavId` for accepted assignments. Cancellation restores the mission

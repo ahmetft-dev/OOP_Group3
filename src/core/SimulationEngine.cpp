@@ -714,16 +714,40 @@ SimulationEngine::PreparedPath SimulationEngine::preparePath(const UAVSnapshot& 
 
 SimulationEngine::PreparedPath SimulationEngine::prepareReplacementPath(
     const WorldSnapshot& world, const UAVSnapshot& request, const UAV& uav) const {
-    auto route = preparePath(request, pathPlanner(world, request), false);
-    if (route.failureReason.empty() && !routeIsClear(request.position, route.waypoints)) {
-        return {{}, "Replacement route crosses an obstacle or no-fly zone."};
-    }
+    const auto plan = [&](const UAVSnapshot& start) -> PreparedPath {
+        auto route = preparePath(start, pathPlanner(world, start), false);
+        if (route.failureReason.empty() && !routeIsClear(start.position, route.waypoints)) {
+            return {{}, "Replacement route crosses an obstacle or no-fly zone."};
+        }
+        return route;
+    };
+    auto route = plan(request);
     if (route.failureReason.empty() && samePoint(request.position, uav.getPosition()) &&
         !route.waypoints.empty() && !uav.canCarryVelocityInto(route.waypoints)) {
         const Vec2 stop = uav.brakingPosition();
-        const Vec2 first = route.waypoints.front();
-        if (!allowsMovement(uav.getPosition(), stop) || !allowsMovement(stop, first)) {
+        const auto first = std::find_if(route.waypoints.begin(), route.waypoints.end(),
+            [&](Vec2 p) { return !samePoint(request.position, p); });
+        if (first == route.waypoints.end()) {
+            return route;
+        }
+        if (!allowsMovement(request.position, stop) || !allowsMovement(stop, *first)) {
             return {{}, "Cannot brake and join the replacement route safely."};
+        }
+        // A grid corner on the braking segment would be reached before
+        // the relay can slow down. Plan beyond it instead of snapping to it.
+        const double room = request.position.distanceTo(*first);
+        const double braking = request.position.distanceTo(stop);
+        if (!samePoint(*first, request.target) && room < braking &&
+            room + first->distanceTo(stop) <= braking + pathEndpointTolerance) {
+            auto projected = request;
+            const Vec2 transition = uav.transitionWaypoint();
+            projected.position = allowsMovement(request.position, transition) ? transition : stop;
+            projected.velocity = {};
+            projected.speed = 0.0;
+            route = plan(projected);
+            if (route.failureReason.empty()) {
+                route.waypoints.insert(route.waypoints.begin(), projected.position);
+            }
         }
     }
     return route;

@@ -800,6 +800,110 @@ void testRelayReorientsBeforeTakingReplacementRoute() {
     }
 }
 
+void testShortRelayApproach() {
+    // First-leg distances at assignment time, before the first braking step.
+    struct Approach {
+        double speed;
+        double room;
+        bool cancel;
+        bool steering;
+    };
+    const Approach approaches[] = {
+        {40.0, 4.7476, false, false},
+        {34.7883, 8.0613, false, false},
+        {29.5021, 6.2176, true, false},
+        {19.6619, 2.1861, true, true},
+    };
+    for (const auto& approach : approaches) {
+        for (double dt : {0.05, 0.025}) {
+            auto scenario = makeScenario();
+            auto& spec = scenario.uavs[2];
+            spec.maxSpeed = approach.speed;
+            const Vec2 cruiseGoal{200.0, 60.0};
+            const Vec2 replacement{160.0, 20.0};
+            spec.target = approach.cancel ? replacement : cruiseGoal;
+            Vec2 corner{};
+            SimulationEngine engine(scenario, [&](const WorldSnapshot&, const UAVSnapshot& request) {
+                if (request.id == spec.id && request.target.distanceTo(replacement) == 0.0 &&
+                    request.position.x < corner.x) {
+                    return PathResult{true, {request.position, corner, replacement}, {}};
+                }
+                return PathResult{true, {request.position, request.target}, {}};
+            });
+            if (approach.cancel) {
+                engine.applyRelayAssignments({{63, 21, cruiseGoal}});
+            }
+            engine.start();
+            engine.step(1.0);
+            auto previous = engine.getSnapshot().uavs[2];
+            check(near(previous.speed, approach.speed), "The relay should start its handoff at cruise speed.");
+            corner = previous.position + Vec2{approach.room, 0.0};
+            if (approach.cancel) {
+                engine.applyRelayAssignments({{63, std::nullopt, std::nullopt}});
+            } else {
+                engine.applyRelayAssignments({{63, 21, replacement}});
+            }
+            const auto staged = engine.getSnapshot().uavs[2];
+            check(staged.target.distanceTo(replacement) == 0.0 && staged.plannedPath.empty() &&
+                  near(staged.speed, previous.speed) && !staged.routeIssue,
+                  "A safe replacement should be staged without moving or changing speed.");
+            for (int i = 0; i < 400 && previous.flightMode != FlightMode::Completed; ++i) {
+                if (approach.steering && i > 0 && i * dt < 0.15) {
+                    engine.step(dt, {{63, {6.3, 0.0}, false}});
+                } else {
+                    engine.step(dt);
+                }
+                const auto next = engine.getSnapshot().uavs[2];
+                check(std::abs(next.speed - previous.speed) <= spec.maxAcceleration * dt + 1e-7,
+                      "A short relay approach must not force a speed reset at the first corner.");
+                check(std::abs(std::remainder(next.headingRad - previous.headingRad, 2 * std::acos(-1.0))) <=
+                      spec.maxTurnRateRadPerSec * dt + 1e-7, "The relay must respect the turn rate.");
+                previous = next;
+            }
+            check(previous.flightMode == FlightMode::Completed && previous.speed == 0.0 &&
+                  previous.position.distanceTo(replacement) == 0.0,
+                  "The relay must still complete the assignment or restored mission.");
+        }
+    }
+}
+
+void testRejectedRelayProjection() {
+    for (bool blocked : {false, true}) {
+        auto scenario = makeScenario();
+        const Vec2 original{145.0, 20.0};
+        const Vec2 relayGoal{180.0, 60.0};
+        scenario.uavs[2].target = original;
+        Vec2 corner{};
+        SimulationEngine engine(scenario, [&](const WorldSnapshot&, const UAVSnapshot& request) {
+            if (request.id == 63 && request.target.distanceTo(original) == 0.0) {
+                if (request.position.x < corner.x) {
+                    return PathResult{true, {request.position, corner, original}, {}};
+                }
+                if (blocked) {
+                    return PathResult{true, {request.position, {100.0, 80.0}, original}, {}};
+                }
+                return PathResult{false, {}, "No route from the projected start."};
+            }
+            return PathResult{true, {request.position, request.target}, {}};
+        });
+        engine.applyRelayAssignments({{63, 21, relayGoal}});
+        engine.start();
+        engine.step(1.0);
+        const auto before = engine.getSnapshot().uavs[2];
+        corner = before.position + Vec2{1.0, 0.0};
+        engine.applyRelayAssignments({{63, std::nullopt, std::nullopt}});
+        const auto after = engine.getSnapshot().uavs[2];
+        check(after.routeIssue && after.relayAssignedUavId == 21 && near(after.speed, before.speed) &&
+              after.target.distanceTo(relayGoal) == 0.0 && !after.plannedPath.empty(),
+              "A failed or obstructed projection must preserve the active relay assignment.");
+        engine.step(0.05);
+        const auto next = engine.getSnapshot().uavs[2];
+        check(next.position.x > before.position.x && near(next.speed, before.speed) && !next.plannedPath.empty() &&
+              next.plannedPath.back().distanceTo(relayGoal) == 0.0,
+              "A rejected route must not be installed on the next step.");
+    }
+}
+
 void testBlockedRelayRejoin() {
     auto scenario = makeScenario();
     // Clear from the current position, blocked from the end of a braking run.
@@ -1549,6 +1653,8 @@ int main() {
     testRelayReorientsBeforeTakingReplacementRoute();
     testMovingRetargetAndLanding();
     testBlockedRelayRejoin();
+    testShortRelayApproach();
+    testRejectedRelayProjection();
     testBrakingAfterRouteLoss();
     testMapChangeInvalidatesStagedRelayPath();
     testUnreachableRelayAssignmentKeepsMission();

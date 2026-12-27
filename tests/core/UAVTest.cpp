@@ -416,6 +416,41 @@ void testAvoidanceReleaseBeforeCorner() {
     }
 }
 
+void testLateSpeedReductionBeforeTurn() {
+    for (double dt : {0.05, 0.025}) {
+        auto spec = exampleSpec();
+        spec.maxSpeed = 42.0;
+        TestUAV uav(spec);
+        const Vec2 corner{30.0, 20.0};
+        const Vec2 goal{50.0, 40.0};
+        uav.setPlannedPath({corner, goal});
+        bool slowed = false;
+        auto previous = uav.getSnapshot();
+        for (int i = 0; i < 300 && previous.flightMode != FlightMode::Completed; ++i) {
+            const Vec2 offset = corner - previous.position;
+            if (previous.plannedPath.size() > 1 &&
+                (slowed || offset.length() < previous.speed * previous.speed / (2 * spec.maxAcceleration))) {
+                uav.updateWithSteering(dt, offset.normalized() * 6.3, false, {});
+                slowed = true;
+            } else {
+                uav.updateAlongPath(dt);
+            }
+            const auto next = uav.getSnapshot();
+            check(std::abs(next.speed - previous.speed) <= spec.maxAcceleration * dt + 1e-7,
+                  "A late speed limit must not discard the braking profile at a turn.");
+            check(std::abs(std::remainder(next.headingRad - previous.headingRad, 2 * pi)) <=
+                  spec.maxTurnRateRadPerSec * dt + 1e-7, "Slowing on an arc must respect the turn rate.");
+            if (slowed && next.plannedPath.size() > 1) {
+                check(next.speed > 0.0 && next.speed <= previous.speed + 1e-7,
+                      "The UAV should slow down without stopping on the arc.");
+            }
+            previous = next;
+        }
+        check(slowed && previous.position.distanceTo(goal) == 0.0 && previous.speed == 0.0,
+              "The UAV should handle the slower command and finish at the goal.");
+    }
+}
+
 void testFlightBehaviorMotionRequests() {
     const PatrolBehavior patrol;
     const EvadeBehavior evade;
@@ -452,6 +487,7 @@ int main() {
     testSharpSteeringReducesSpeed();
     testReplacingRoutePreservesSpeed();
     testAvoidanceReleaseBeforeCorner();
+    testLateSpeedReductionBeforeTurn();
     testSteeringNearTangent();
     testAvoidanceCrossesNextLeg();
     testFlightBehaviorMotionRequests();
