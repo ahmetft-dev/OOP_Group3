@@ -68,6 +68,7 @@ int main() {
         }
         const std::size_t countAt41 = rec.frameCount();
         assert(countAt41 == 165); // 0.00, 0.25, ..., 41.00
+        (void)countAt41;
         assert(std::abs(rec.frameAt(0)->timestampSec - 0.0) < 1e-9);
 
         rec.stopRecording(); // Pause
@@ -133,6 +134,105 @@ int main() {
         assert(rec.framesUpTo(1).size() == 2);
     }
 
+    // Test 6 (D1): 4-frame formation sequence (Circle, V, nullopt, None+reason) and full immutability
+    {
+        TelemetryRecorder rec(0.5, 100);
+        rec.startRecording();
+
+        WorldSnapshot world = makeSnapshot(0.0, 1, 98.0, FormationType::Circle);
+        world.uavs[0].speed = 12.5;
+        world.uavs[0].altitude = 45.0;
+        world.threats.push_back(ThreatZone{});
+        ZoneSpec nfz;
+        nfz.id = "nfz_1";
+        world.noFlyZones.push_back(nfz);
+        ZoneSpec obs;
+        obs.id = "obs_1";
+        world.obstacles.push_back(obs);
+
+        RecordedFormationContext ctx;
+        ctx.selectedFormation = FormationType::Circle;
+        ctx.appliedFormation = FormationType::Circle;
+        ctx.activeMemberIds = {1, 2, 3, 4, 5};
+        ctx.reason = "Active Circle";
+        ctx.hasContext = true;
+        assert(rec.recordIfDue(world, ctx));
+
+        world.simTimeSec = 1.0;
+        world.mapRevision = 2;
+        world.formation = FormationType::V;
+        world.uavs[0].batteryPct = 88.0;
+        ctx.selectedFormation = FormationType::V;
+        ctx.appliedFormation = FormationType::V;
+        ctx.activeMemberIds = {1, 2, 3};
+        ctx.reason = "Switched to V";
+        assert(rec.recordIfDue(world, ctx));
+
+        world.simTimeSec = 2.0;
+        world.mapRevision = 3;
+        world.formation = FormationType::None;
+        assert(rec.recordIfDue(world, std::nullopt));
+
+        world.simTimeSec = 3.0;
+        world.mapRevision = 4;
+        world.formation = FormationType::Circle;
+        RecordedFormationContext noneCtx;
+        noneCtx.selectedFormation = FormationType::Circle;
+        noneCtx.appliedFormation = FormationType::None;
+        noneCtx.reason = "Insufficient healthy UAVs";
+        noneCtx.hasContext = true;
+        assert(rec.recordIfDue(world, noneCtx));
+
+        // Mutate live world and context objects after recording
+        world.uavs.clear();
+        world.threats.clear();
+        world.noFlyZones.clear();
+        world.obstacles.clear();
+        world.mapRevision = 99;
+        ctx.activeMemberIds.clear();
+        ctx.reason = "Mutated";
+        noneCtx.reason = "Mutated";
+
+        auto f0 = rec.frameAt(0);
+        auto f1 = rec.frameAt(1);
+        auto f2 = rec.frameAt(2);
+        auto f3 = rec.frameAt(3);
+        assert(f0 && f1 && f2 && f3);
+        assert(f0->formation.hasContext && f0->formation.appliedFormation == FormationType::Circle);
+        assert(f0->formation.activeMemberIds.size() == 5 && f0->formation.reason == "Active Circle");
+        assert(f0->uavs.size() == 1 && std::abs(f0->uavs[0].speed - 12.5) < 1e-9 && std::abs(f0->uavs[0].altitude - 45.0) < 1e-9);
+        assert(f0->threats.size() == 1 && f0->noFlyZones.size() == 1 && f0->obstacles.size() == 1);
+
+        assert(f1->formation.hasContext && f1->formation.appliedFormation == FormationType::V);
+        assert(f1->formation.activeMemberIds.size() == 3 && f1->formation.reason == "Switched to V");
+
+        assert(!f2->formation.hasContext && f2->selectedFormation == FormationType::None);
+
+        assert(f3->formation.hasContext && f3->formation.selectedFormation == FormationType::Circle);
+        assert(f3->formation.appliedFormation == FormationType::None);
+        assert(f3->formation.reason == "Insufficient healthy UAVs");
+    }
+
+    // Test 7 (D3): GUI settings (0.1 s interval, 3600 maxFrames) for 43 s and 600 s runs
+    {
+        TelemetryRecorder rec43(0.1, 3600);
+        rec43.startRecording();
+        for (int step = 0; step <= 860; ++step) {
+            rec43.recordIfDue(makeSnapshot(step * 0.05, 0, 100.0 - step * 0.01, FormationType::Circle));
+        }
+        assert(rec43.frameCount() == 431);
+        assert(std::abs(rec43.frameAt(0)->timestampSec - 0.0) < 1e-9);
+        assert(std::abs(rec43.latestFrame()->timestampSec - 43.0) < 1e-9);
+
+        TelemetryRecorder rec600(0.1, 3600);
+        rec600.startRecording();
+        for (int step = 0; step <= 12000; ++step) {
+            rec600.recordIfDue(makeSnapshot(step * 0.05, 0, 100.0, FormationType::V));
+        }
+        assert(rec600.frameCount() == 3600);
+        assert(rec600.frameAt(0)->timestampSec > 239.9 && rec600.frameAt(0)->timestampSec < 240.2);
+        assert(std::abs(rec600.latestFrame()->timestampSec - 600.0) < 1e-9);
+    }
     std::cout << "All TelemetryRecorder tests passed!\n";
     return 0;
 }

@@ -209,6 +209,7 @@ void ChartDashboard::ensureValidSelection()
     const auto &history = activeHistory();
     if (history.empty())
     {
+        selectedUavId_ = -1;
         return;
     }
     if (selectedUavId_ == -1 || history.find(selectedUavId_) == history.end())

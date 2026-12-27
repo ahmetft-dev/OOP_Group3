@@ -113,6 +113,117 @@ int main(int argc, char *argv[]) {
         assert(chart.selectedUavId() == -1);
     }
 
+    // Test 5 (D2): Multi-UAV replay seeks, single-signal U3->U4 switch, live return, empty/removed UAV
+    {
+        auto makeMultiSnap = [](double t) {
+            WorldSnapshot s;
+            s.simTimeSec = t;
+            s.formation = FormationType::Circle;
+            for (int id : {3, 4, 5}) {
+                UAVSnapshot u;
+                u.id = id;
+                u.batteryPct = 100.0 - t * 2.0 - id;
+                u.speed = 10.0 + id;
+                u.altitude = 0.0;
+                s.uavs.push_back(u);
+            }
+            return s;
+        };
+
+        TelemetryRecorder rec(0.5, 100);
+        rec.startRecording();
+        ChartDashboard chart;
+
+        int sigCount = 0;
+        int lastSigId = -1;
+        QObject::connect(&chart, &ChartDashboard::uavSelectionChanged,
+                         [&](int id) { ++sigCount; lastSigId = id; });
+
+        for (int i = 0; i < 5; ++i) {
+            auto s = makeMultiSnap(static_cast<double>(i));
+            assert(rec.recordIfDue(s));
+            chart.updateFromSnapshot(s);
+        }
+
+        chart.selectUav(3);
+        sigCount = 0;
+        chart.selectUav(4);
+        assert(sigCount == 1 && lastSigId == 4);
+        chart.selectUav(4); // Same UAV: must not re-emit
+        assert(sigCount == 1);
+
+        // last -> first -> middle -> first via updateFromReplayWindow and updateFromReplayFrames
+        chart.updateFromReplayWindow(rec, 4);
+        assert(chart.isInReplayView() && chart.batteryPointCount() == 5);
+        chart.updateFromReplayWindow(rec, 0);
+        assert(chart.batteryPointCount() == 1);
+        chart.updateFromReplayFrames(rec.framesUpTo(2));
+        assert(chart.batteryPointCount() == 3);
+        chart.updateFromReplayFrames(rec.framesUpTo(0));
+        assert(chart.batteryPointCount() == 1);
+
+        // Switch UAV during replay
+        chart.selectUav(3);
+        assert(sigCount == 2 && lastSigId == 3 && chart.batteryPointCount() == 1);
+
+        // Return to live via exitReplayView()
+        chart.exitReplayView();
+        assert(!chart.isInReplayView() && chart.selectedUavId() == 3 && chart.batteryPointCount() == 5);
+        chart.selectUav(4);
+        assert(chart.batteryPointCount() == 5);
+
+        // Return to live directly via updateFromSnapshot() + duplicate timestamp guard
+        chart.updateFromReplayWindow(rec, 0);
+        assert(chart.isInReplayView() && chart.batteryPointCount() == 1);
+        auto s5 = makeMultiSnap(5.0);
+        chart.updateFromSnapshot(s5);
+        assert(!chart.isInReplayView() && chart.batteryPointCount() == 6);
+        chart.updateFromSnapshot(s5);
+        assert(chart.batteryPointCount() == 6);
+
+        // Removed UAV fallback and empty replay window reset
+        RecordedFrame only5;
+        only5.timestampSec = 0.0;
+        UAVSnapshot u5;
+        u5.id = 5;
+        u5.batteryPct = 80.0;
+        only5.uavs.push_back(u5);
+        chart.updateFromReplayFrames({only5});
+        assert(chart.selectedUavId() == 5);
+
+        chart.updateFromReplayFrames({});
+        assert(chart.selectedUavId() == -1 && chart.batteryPointCount() == 0);
+    }
+
+    // Test 6 (D3): TelemetryTableModel altitude fallback, unordered IDs (10, 3, 7), live == replay
+    {
+        WorldSnapshot snap;
+        snap.simTimeSec = 12.0;
+        UAVSnapshot u10; u10.id = 10; u10.altitude = 0.0;  u10.batteryPct = 90.0; u10.speed = 8.0;
+        UAVSnapshot u3;  u3.id  = 3;  u3.altitude  = 42.5; u3.batteryPct  = 75.0; u3.speed = 11.0;
+        UAVSnapshot u7;  u7.id  = 7;  u7.altitude  = -5.0; u7.batteryPct  = 60.0; u7.speed = 5.0;
+        snap.uavs = {u10, u3, u7};
+
+        RecordedFrame frame;
+        frame.timestampSec = snap.simTimeSec;
+        frame.uavs = snap.uavs;
+
+        TelemetryTableModel liveModel;
+        TelemetryTableModel replayModel;
+        liveModel.updateFromSnapshot(snap);
+        replayModel.updateFromFrame(frame);
+
+        assert(liveModel.rowCount() == 3 && replayModel.rowCount() == 3);
+        assert(liveModel.data(liveModel.index(0, TelemetryTableModel::ColAltitude)).toString() == QStringLiteral("\u2014"));
+        assert(liveModel.data(liveModel.index(1, TelemetryTableModel::ColAltitude)).toString() == QStringLiteral("42.5 m"));
+        assert(liveModel.data(liveModel.index(2, TelemetryTableModel::ColAltitude)).toString() == QStringLiteral("\u2014"));
+
+        for (int r = 0; r < liveModel.rowCount(); ++r) {
+            for (int c = 0; c < liveModel.columnCount(); ++c) {
+                assert(liveModel.data(liveModel.index(r, c)) == replayModel.data(replayModel.index(r, c)));
+            }
+        }
+    }
     std::cout << "All TelemetryQt tests passed!\n";
     return 0;
 }

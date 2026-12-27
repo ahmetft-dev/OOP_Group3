@@ -1,4 +1,5 @@
 #include "telemetry/TelemetryTableModel.h"
+#include <cmath>
 
 #include <QString>
 
@@ -103,7 +104,12 @@ QVariant TelemetryTableModel::data(const QModelIndex &index, int role) const
     case ColSpeed:
         return QStringLiteral("%1 m/s").arg(uav.speed, 0, 'f', 1);
     case ColAltitude:
-        return QStringLiteral("%1 m").arg(uav.altitude, 0, 'f', 1);
+        // Note: When feature/core merges UAVSnapshot::landedAtBase, return "0.0 m" for landedAtBase == true.
+        if (std::isfinite(uav.altitude) && uav.altitude > 0.0)
+        {
+            return QStringLiteral("%1 m").arg(uav.altitude, 0, 'f', 1);
+        }
+        return QStringLiteral("\u2014");
     case ColBattery:
         return QStringLiteral("%1%").arg(uav.batteryPct, 0, 'f', 1);
     case ColMode:
