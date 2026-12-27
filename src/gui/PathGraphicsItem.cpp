@@ -1,4 +1,4 @@
-#include "..\..\include\gui\PathGraphicsItem.h"
+#include "gui/PathGraphicsItem.h"
 #include <QPainterPath>
 #include <QPen>
 

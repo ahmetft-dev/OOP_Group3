@@ -1,5 +1,5 @@
 // RadarSweepWidget.cpp
-#include "..\..\include\gui\RadarSweepWidget.h"
+#include "gui/RadarSweepWidget.h"
 #include <QPainter>
 #include <QConicalGradient>
 #include <QtMath>

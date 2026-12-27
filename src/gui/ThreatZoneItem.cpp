@@ -1,4 +1,4 @@
-#include "..\..\include\gui\ThreatZoneItem.h"
+#include "gui/ThreatZoneItem.h"
 #include <QPainter>
 #include <algorithm>
 

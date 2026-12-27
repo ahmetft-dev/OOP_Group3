@@ -3,8 +3,8 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QDebug>
-#include "..\..\include\gui\MainWindow.h"
-#include "..\..\include\gui\CoreEngineAdapter.h"
+#include "gui/MainWindow.h"
+#include "gui/CoreEngineAdapter.h"
 
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);

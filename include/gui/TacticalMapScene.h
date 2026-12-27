@@ -1,15 +1,18 @@
 #ifndef AEROGRID_TACTICAL_MAP_H
 #define AEROGRID_TACTICAL_MAP_H
 
-#include <QGraphicsScene>
-#include <QHash>
-#include <QGraphicsRectItem>
 #include <QGraphicsEllipseItem>
+#include <QGraphicsRectItem>
+#include <QGraphicsScene>
 #include <QGraphicsSimpleTextItem>
-#include "SimulationTypes.h"
-#include "UAVGraphicsItem.h"
-#include "ThreatZoneItem.h"
-#include "PathGraphicsItem.h"
+#include <QHash>
+
+#include "gui/PathGraphicsItem.h"
+#include "gui/SimulationTypes.h"
+#include "gui/ThreatZoneItem.h"
+#include "gui/UAVGraphicsItem.h"
+
+class QKeyEvent;
 
 class TacticalMapScene : public QGraphicsScene {
     Q_OBJECT
@@ -18,9 +21,11 @@ public:
 
     void renderWorld(const GuiWorldSnapshot& snapshot);
     void setInteractionMode(InteractionMode mode);
+    InteractionMode interactionMode() const { return mode_; }
     void setSelectedUavId(int uavId);
     void setDefaultZoneRadius(double radius) { defaultZoneRadius_ = radius; }
-    
+    void cancelDrawingPreview();
+
     void setShowBaseRange(bool visible);
     void setShowRelayRanges(bool visible);
     void setShowPaths(bool visible);
@@ -33,16 +38,27 @@ signals:
     void waypointRequested(int uavId, const QPointF& worldPos);
     void addRadarRequested(const QPointF& center, double radius);
     void addNoFlyRequested(const QPointF& center, double radius);
+    void addObstacleRequested(const ObstacleSnapshot& obstacle);
     void statusMessage(const QString& msg);
 
 protected:
     void drawBackground(QPainter* painter, const QRectF& rect) override;
     void mousePressEvent(QGraphicsSceneMouseEvent* event) override;
+    void mouseMoveEvent(QGraphicsSceneMouseEvent* event) override;
+    void mouseReleaseEvent(QGraphicsSceneMouseEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
 
 private:
+    bool isPointStrictlyInsideMap(const QPointF& pt) const;
+
     InteractionMode mode_ = InteractionMode::Select;
     int selectedUavId_ = -1;
     double defaultZoneRadius_ = 75.0;
+
+    bool drawingObstacle_ = false;
+    QPointF drawStartPos_;
+    QGraphicsRectItem* previewRectItem_ = nullptr;
+    QGraphicsEllipseItem* previewCircleItem_ = nullptr;
 
     struct ObstacleVisual {
         ZoneShapeType shape = ZoneShapeType::Rectangle;
@@ -54,7 +70,7 @@ private:
     QHash<QString, ThreatZoneItem*> zoneItems_;
     QHash<QString, ObstacleVisual> obstacleItems_;
     QHash<int, QGraphicsEllipseItem*> relayRangeItems_;
-    
+
     void updateBaseGraphics(const GuiWorldSnapshot& snapshot);
 
     QGraphicsEllipseItem* baseRangeItem_ = nullptr;
