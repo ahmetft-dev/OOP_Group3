@@ -64,6 +64,19 @@ SpeedStep advanceSpeed(double speed, double targetSpeed, double acceleration, do
     return {(0.5 * speed + 0.5 * endSpeed) * rampTime + endSpeed * (dt - rampTime), endSpeed};
 }
 
+// Inverse of advanceSpeed for a positive target speed. The ramp may end
+// before the next collision sample, in which case the rest is cruise.
+double timeToTravel(double distance, double speed, double targetSpeed, double acceleration) {
+    const double rampTime = std::abs(speed - targetSpeed) / acceleration;
+    const double rampDistance = (speed + targetSpeed) * 0.5 * rampTime;
+    if (distance >= rampDistance) {
+        return rampTime + (distance - rampDistance) / targetSpeed;
+    }
+    const double squaredChange = std::copysign(2.0 * acceleration * distance, targetSpeed - speed);
+    const double endSpeed = std::sqrt(std::max(0.0, speed * speed + squaredChange));
+    return 2.0 * distance / (speed + endSpeed);
+}
+
 double stoppingDistance(double speed, double acceleration) {
     return (0.5 * speed) * (speed / acceleration);
 }
@@ -120,7 +133,7 @@ WaypointStep advanceToWaypoint(double distance, double speed, double speedLimit,
         // An incoming steering command can leave too little distance to brake
         // fully. Brake as much as possible and stop at the waypoint itself.
         const double arrivalTime = (distance / speed) *
-            (2.0 / (1.0 + std::sqrt(1.0 - distance / stoppingDistance(speed, acceleration))));
+            (2.0 / (1.0 + std::sqrt(std::max(0.0, 1.0 - distance / stoppingDistance(speed, acceleration)))));
         if (dt >= arrivalTime) {
             return {{distance, arrivalSpeed}, arrivalTime, true};
         }
@@ -344,18 +357,26 @@ double UAV::advanceRoute(RouteMotion& motion, const std::vector<Vec2>& waypoints
             auto& turn = *corner->turn;
             const double totalAngle = std::abs(turn.sweep);
             const double remainingAngle = totalAngle - turn.progress;
+            // A steering limit applies to this tick only. Keep the geometric
+            // speed limit separate so the aircraft can accelerate again.
+            const double targetSpeed = std::min(speedLimit, turn.speed);
             const double rate = turn.speed / turn.radius;
             const double angleStep = std::min(remainingAngle, maxTurnSegmentAngle);
-            const double elapsed = std::min(remainingTime, angleStep / rate);
-            // The entry speed bounds the distance for this collision check.
-            // A lower steering limit can shorten the step along the same arc.
+            double elapsed = std::min(remainingTime, angleStep / rate);
+            double speed = pathVelocity.length();
             double angle = elapsed * rate;
             bool finished = remainingAngle / rate <= elapsed;
-            if (speedLimit < turn.speed) {
-                const auto step = advanceSpeed(turn.speed, speedLimit, maxAcceleration, elapsed);
-                turn.speed = step.speed;
+            if (targetSpeed < turn.speed || std::abs(speed - turn.speed) > 1e-12) {
+                // Solve for the time to the next collision sample or the
+                // exit. Only the unused part of the tick goes to the next leg.
+                const double segmentTime = timeToTravel(angleStep * turn.radius, speed, targetSpeed, maxAcceleration);
+                elapsed = std::min(remainingTime, segmentTime);
+                const auto step = advanceSpeed(speed, targetSpeed, maxAcceleration, elapsed);
+                speed = step.speed;
                 angle = step.distance / turn.radius;
-                finished = angle >= remainingAngle;
+                finished = elapsed >= segmentTime && angleStep == remainingAngle;
+            } else {
+                speed = turn.speed;
             }
             turn.progress = finished ? totalAngle : std::min(totalAngle, turn.progress + angle);
             const Vec2 nextPosition = finished ? turn.exit : turn.pointAt(turn.progress);
@@ -367,7 +388,7 @@ double UAV::advanceRoute(RouteMotion& motion, const std::vector<Vec2>& waypoints
             }
             position = nextPosition;
             pathHeading = std::remainder(turn.entryHeading + std::copysign(turn.progress, turn.sweep), twoPi);
-            pathVelocity = headingDirection(pathHeading) * turn.speed;
+            pathVelocity = headingDirection(pathHeading) * speed;
             spendTime(elapsed);
             if (finished) {
                 reached = followingWaypoint(waypoints, reached);
@@ -453,7 +474,8 @@ double UAV::advanceRoute(RouteMotion& motion, const std::vector<Vec2>& waypoints
         const Vec2 destination = corner->turn ? corner->turn->entry : waypoint;
         const double remainingDistance = position.distanceTo(destination);
         WaypointStep step = advanceToWaypoint(
-            remainingDistance, pathVelocity.length(), speedLimit, maxAcceleration, remainingTime, arrivalSpeed);
+            remainingDistance, pathVelocity.length(), std::max(speedLimit, arrivalSpeed),
+            maxAcceleration, remainingTime, arrivalSpeed);
         if (!std::isfinite(step.elapsed)) {
             break;
         }
@@ -530,36 +552,40 @@ void UAV::updateWithSteering(double dt, Vec2 desiredVelocity, bool avoidanceActi
     }
 
     const double requestedSpeed = requested.length();
-    if (requestedSpeed > 0.0 && reached < plannedPath.size() &&
-        followingWaypoint(plannedPath, reached) < plannedPath.size()) {
+    if (requestedSpeed > 0.0 && reached < plannedPath.size()) {
         const Vec2 offset = plannedPath[reached] - start;
         const double requestedHeading = std::atan2(requested.y, requested.x);
         const double waypointHeading = std::atan2(offset.y, offset.x);
+        const bool aligned = std::abs(headingDifference(requestedHeading, waypointHeading)) <= headingTolerance;
+        const bool intermediate = followingWaypoint(plannedPath, reached) < plannedPath.size();
+        // Navigation predicts a turn in place when resuming an aligned route
+        // from rest. The last leg must use that rule too, even after avoidance.
+        if (aligned && !avoidanceActive && !intermediate && velocity.length() <= 1e-6) {
+            followRoute(dt, requestedSpeed, allowsMovement);
+            return;
+        }
         // An aligned avoidance request can keep the route's braking profile
         // until the turn starts. Never turn away from an avoidance command.
         const double straightRoom = routeCorner && routeCorner->turn ?
             start.distanceTo(routeCorner->turn->entry) : offset.length() * (1.0 - turnTrimRatio);
         const bool straightStep = std::abs(headingDifference(headingRad, waypointHeading)) <= headingTolerance &&
             std::max(velocity.length(), requestedSpeed) * dt < straightRoom;
-        const bool aligned = std::abs(headingDifference(requestedHeading, waypointHeading)) <= headingTolerance;
-        if (aligned && !avoidanceActive && routeCorner && routeCorner->turn &&
-            requestedSpeed < routeCorner->arrivalSpeed) {
-            if (routeCorner->turn->entered) {
-                followRoute(dt, requestedSpeed, allowsMovement);
-                return;
+        if (aligned && !avoidanceActive && intermediate && routeCorner && routeCorner->arrivalSpeed > 0.0) {
+            const auto& arc = routeCorner->turn;
+            if (!arc || !arc->entered) {
+                // A collinear transition has no trim. Braking can continue on
+                // the next leg instead of snapping to zero at the join.
+                const double room = arc ? straightRoom : offset.length();
+                const double stop = stoppingDistance(velocity.length(), maxAcceleration);
+                const double minimum = brakingSpeed(std::max(0.0, stop - room), maxAcceleration);
+                const double reachable = std::hypot(velocity.length(), brakingSpeed(room, maxAcceleration));
+                const double limit = arc ? arc->speed : routeCorner->arrivalSpeed;
+                routeCorner->arrivalSpeed = std::min({limit, reachable, std::max(requestedSpeed, minimum)});
             }
-            // A late slowdown cannot turn a fly-through corner into a full stop.
-            // Keep the checked arc and brake as far as its entry allows.
-            const double stop = stoppingDistance(velocity.length(), maxAcceleration);
-            if (stop > offset.length()) {
-                const double minimum = brakingSpeed(stop - straightRoom, maxAcceleration);
-                const double entrySpeed = std::min(routeCorner->arrivalSpeed, std::max(requestedSpeed, minimum));
-                routeCorner->turn->speed = routeCorner->arrivalSpeed = entrySpeed;
-                followRoute(dt, entrySpeed, allowsMovement);
-                return;
-            }
+            followRoute(dt, requestedSpeed, allowsMovement);
+            return;
         }
-        if (aligned && (!avoidanceActive || straightStep) &&
+        if (intermediate && aligned && (!avoidanceActive || straightStep) &&
             (!routeCorner || routeCorner->arrivalSpeed <= requestedSpeed)) {
             followRoute(dt, requestedSpeed, allowsMovement);
             if (avoidanceActive) {

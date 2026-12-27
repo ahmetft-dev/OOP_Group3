@@ -61,6 +61,8 @@ protected:
     virtual std::optional<Vec2> selectNextMissionTarget() noexcept { return std::nullopt; }
 
 private:
+    friend struct CoreFlightProbe;
+
     struct RouteTurn {
         Vec2 entry;
         Vec2 exit;

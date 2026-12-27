@@ -417,7 +417,7 @@ void testAvoidanceReleaseBeforeCorner() {
 }
 
 void testLateSpeedReductionBeforeTurn() {
-    for (double dt : {0.05, 0.025}) {
+    for (double dt : {0.1, 0.05, 0.025}) {
         auto spec = exampleSpec();
         spec.maxSpeed = 42.0;
         TestUAV uav(spec);
@@ -449,6 +449,83 @@ void testLateSpeedReductionBeforeTurn() {
         check(slowed && previous.position.distanceTo(goal) == 0.0 && previous.speed == 0.0,
               "The UAV should handle the slower command and finish at the goal.");
     }
+}
+
+void testShortStraightTransition() {
+    auto spec = exampleSpec();
+    spec.maxSpeed = 32;
+    const Vec2 goal = spec.position + Vec2{50, 0};
+    TestUAV uav(spec);
+    uav.setVelocity({6.6, 0});
+    uav.setPlannedPath({uav.transitionWaypoint(), goal});
+    uav.updateAlongPath(0.05);
+    auto before = uav.getSnapshot();
+    check(near(before.speed, 9.6) && before.plannedPath.size() == 2,
+          "The straight transition must be less than one braking distance ahead.");
+    uav.updateWithSteering(0.05, {6.6, 0}, false, {});
+    const auto after = uav.getSnapshot();
+    check(near(after.speed, 6.6) && after.plannedPath.size() == 1 &&
+          near(after.position.x - before.position.x, 0.405),
+          "Brake across a collinear transition without stopping or losing time.");
+}
+
+void testResumeFinalLegFromRest() {
+    for (const double dt : {0.025, 0.05, 0.1}) {
+        const auto spec = exampleSpec();
+        TestUAV uav(spec);
+        const Vec2 goal = spec.position + Vec2{0, 50};
+        uav.setPlannedPath({goal});
+        uav.updateWithSteering(dt, {}, true, {});
+        uav.updateWithSteering(dt, {0, 10}, false, {});
+        const auto turn = uav.getSnapshot();
+        check(turn.position.distanceTo(spec.position) == 0.0 && turn.speed == 0.0 &&
+              near(turn.headingRad, dt * spec.maxTurnRateRadPerSec),
+              "Resuming at rest must not move along the previous heading.");
+        for (int tick = 0; tick < 300 && uav.getFlightMode() != FlightMode::Completed; ++tick) {
+            uav.updateWithSteering(dt, {0, 10}, false, {});
+            check(near(uav.getPosition().x, goal.x), "A resumed final leg must stay on its line.");
+        }
+        check(uav.getPosition().distanceTo(goal) == 0.0 && uav.getSnapshot().speed == 0.0,
+              "Turning in place must still allow a complete arrival.");
+    }
+}
+
+void testArcSpeedAndTimeBudget() {
+    const Vec2 corner{50.0, 20.0};
+    const Vec2 goal{50.0, 60.0};
+    TestUAV uav(exampleSpec());
+    uav.setPlannedPath({corner, goal});
+    uav.updateAlongPath(3.2);
+    const auto before = uav.getSnapshot();
+    check(before.headingRad > 0.0 && near(before.speed, 10.0), "The fixture must start on a 10 m arc.");
+    uav.updateWithSteering(0.1, (corner - before.position).normalized() * 8.0, false, {});
+    const auto slower = uav.getSnapshot();
+    const double ramp = (10.0 - 8.0) / 60.0;
+    const double distance = 9.0 * ramp + 8.0 * (0.1 - ramp);
+    check(near(slower.speed, 8.0) && near((slower.headingRad - before.headingRad) * 10.0, distance),
+          "Arc travel must include the ramp and the remaining time at command speed.");
+    uav.updateAlongPath(0.1);
+    const auto released = uav.getSnapshot();
+    check(near(released.speed, 10.0) &&
+          near((released.headingRad - slower.headingRad) * 10.0, 9.0 * ramp + 10.0 * (0.1 - ramp)),
+          "A temporary steering limit must not permanently slow the arc.");
+
+    const double arcLeft = (pi / 2 - released.headingRad) * 10.0;
+    uav.updateWithSteering(0.05 + ramp + (arcLeft - 9.0 * ramp) / 8.0,
+                           (corner - released.position).normalized() * 8.0, false, {});
+    const auto after = uav.getSnapshot();
+    check(near(after.position.x, 50.0) && near(after.position.y, 30.4) && near(after.speed, 8.0),
+          "Only the last 0.05 s should be spent on the outgoing leg.");
+
+    TestUAV avoiding(exampleSpec());
+    avoiding.setPlannedPath({corner, goal});
+    avoiding.updateAlongPath(3.2);
+    avoiding.updateWithSteering(0.05, {0.0, -10.0}, true, {});
+    check(avoiding.getSnapshot().headingRad < before.headingRad &&
+          avoiding.getFlightMode() == FlightMode::Evading,
+          "Sideways avoidance must release the cached arc immediately.");
+    avoiding.updateWithSteering(0.05, {}, false, {});
+    check(avoiding.getSnapshot().speed < before.speed, "A zero command must request active braking.");
 }
 
 void testFlightBehaviorMotionRequests() {
@@ -488,6 +565,9 @@ int main() {
     testReplacingRoutePreservesSpeed();
     testAvoidanceReleaseBeforeCorner();
     testLateSpeedReductionBeforeTurn();
+    testArcSpeedAndTimeBudget();
+    testShortStraightTransition();
+    testResumeFinalLegFromRest();
     testSteeringNearTangent();
     testAvoidanceCrossesNextLeg();
     testFlightBehaviorMotionRequests();

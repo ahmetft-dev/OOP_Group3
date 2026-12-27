@@ -280,6 +280,7 @@ void testEmergencyRemainsStopped() {
     const WorldSnapshot world = engine.getSnapshot();
     check(!engine.applyPathResult(world.mapRevision, world.uavs[0], {true, {initial.position, initial.target}, {}}),
           "An Emergency UAV should reject a route result.");
+    expectException<std::logic_error>([&] { engine.setTarget(21, {30, 35}); });
     engine.step(0.05, {{21, {24.0, 0.0}, true}});
     const UAVSnapshot stopped = engine.getSnapshot().uavs[0];
     check(stopped.flightMode == FlightMode::Emergency && stopped.speed == 0.0 &&
@@ -920,6 +921,10 @@ void testBlockedRelayRejoin() {
     check(after.routeIssue && !after.relayAssignedUavId && near(before.speed, after.speed) &&
           before.target.distanceTo(after.target) == 0.0 && !after.plannedPath.empty(),
           "A blocked rejoin must leave the previous mission intact.");
+    const PathResult external{true, {before.position, {before.position.x, 30.0}, before.target}, {}};
+    check(!engine.applyPathResult(0, before, external) &&
+          engine.getSnapshot().uavs[2].routeIssue == "Cannot brake and join the replacement route safely.",
+          "An external replan must check the connection from the braking point too.");
 }
 
 void testBrakingAfterRouteLoss() {
@@ -1629,9 +1634,163 @@ void testRelayAssignmentAffectsReturnDecision() {
           "The ordered return should consume the base-power estimate after releasing the assignment.");
 }
 
+void testExactObstacleJoin() {
+    const Vec2 center{70, 45};
+    constexpr double radius = 12.0;
+    const double edge = center.x + radius;
+    const double outside = std::nextafter(edge, std::numeric_limits<double>::infinity());
+    for (bool restricted : {false, true}) {
+        Scenario tangent;
+        auto flyer = drone(42, UAVType::Cargo, {edge, 15});
+        flyer.target = {edge, 90};
+        tangent.uavs.push_back(flyer);
+        SimulationEngine checkTangent(tangent);
+        const ZoneSpec contact{"contact", ZoneShape::Circle, center, 0, 0, radius};
+        if (restricted) checkTangent.addNoFlyZone(contact);
+        else checkTangent.addObstacle(contact);
+        const auto start = checkTangent.getSnapshot().uavs.front();
+        check(checkTangent.applyPathResult(1, start, {true, {flyer.position, {120, 15}, {120, 90}, flyer.target}, {}}),
+              "A clear route around a circle must install.");
+        check(!checkTangent.applyPathResult(1, start, {true, {flyer.position, flyer.target}, {}}),
+              "An exactly tangent replacement must be rejected even with both endpoints outside.");
+        for (const auto x : {std::nextafter(edge, center.x), edge, outside}) {
+            Scenario scene;
+            const ZoneSpec zone{"edge", ZoneShape::Circle, center, 0, 0, radius};
+            (restricted ? scene.noFlyZones : scene.obstacles).push_back(zone);
+            auto cargo = drone(42, UAVType::Cargo, {x, center.y});
+            cargo.target = cargo.position;
+            cargo.payloadWeightKg = 3.0;
+            scene.uavs.push_back(cargo);
+            bool detour = true;
+            SimulationEngine engine(scene, [&](const WorldSnapshot& world, const UAVSnapshot& request) {
+                if (detour && request.target.x == 160.0) {
+                    return PathResult{true, {request.position, {100, 45}, {45, 45}, request.target}, {}};
+                }
+                return directRoute(world, request);
+            });
+            engine.start();
+            engine.step(0.05);
+            const auto original = engine.getSnapshot().uavs.front();
+            engine.setTarget(42, {160, 45});
+            const auto rejected = engine.getSnapshot().uavs.front();
+            check(rejected.routeIssue && rejected.target.distanceTo(original.target) == 0 &&
+                  rejected.speed == original.speed && rejected.cargo->delivered == original.cargo->delivered,
+                  "A blocked later segment must not replace a stationary mission.");
+            detour = false;
+            engine.setTarget(42, {160, 45});
+            const auto staged = engine.getSnapshot().uavs.front();
+            check(staged.position.distanceTo(cargo.position) == 0 && staged.plannedPath.empty(),
+                  "The replacement must start at the real position, with no snap to a grid center.");
+            engine.step(0.05);
+            const auto current = engine.getSnapshot().uavs.front();
+            if (x > edge) {
+                check(!current.routeIssue && current.position.x > outside && current.target.x == 160,
+                      "A point just outside the boundary may move outwards.");
+                check(!engine.applyPathResult(0, staged, {true, {staged.position, staged.target}, {}}),
+                      "The result for an older position must be ignored.");
+                check(!engine.applyPathResult(0, current, {true, {current.position, center, current.target}, {}}),
+                      "An external replacement cannot cut through a zone.");
+                check(!engine.getSnapshot().uavs.front().plannedPath.empty(), "Keep the clear route.");
+            } else {
+                check(current.routeIssue && current.position.x == x && current.target.x == x,
+                      "A segment starting inside or on a closed boundary must be rejected.");
+            }
+        }
+    }
+}
+
+void testLiveEditsAndRetryLimit() {
+    Scenario scene;
+    auto spec = drone(42, UAVType::Cargo, {30, 50});
+    spec.target = {200, 50};
+    spec.payloadWeightKg = 3;
+    scene.uavs.push_back(spec);
+    int requests = 0;
+    SimulationEngine engine(scene, [&](const WorldSnapshot& world, const UAVSnapshot& request) {
+        if (request.flightMode != FlightMode::ReturningHome) ++requests;
+        return directRoute(world, request);
+    });
+    engine.start();
+    engine.step(1);
+    const auto moving = engine.getSnapshot().uavs.front();
+    const ZoneSpec box{"wall", ZoneShape::Rectangle, {110, 45}, 10, 10, 0};
+    check(!engine.zoneEditIssue(box), "A distant obstacle should be allowed.");
+    engine.addObstacle(box);
+    check(engine.getSnapshot().mapRevision == 1 && engine.zoneEditIssue(box),
+          "Preflight checks must not revise the map.");
+    expectException<std::invalid_argument>([&] { engine.addThreat({"wall", {30, 45}, 3, 5}); });
+    expectException<std::invalid_argument>([&] {
+        engine.addNoFlyZone({"bad", ZoneShape::Circle, {10, 5}, 0, 0, 0});
+    });
+    expectException<std::invalid_argument>([&] {
+        engine.addObstacle({"bad", ZoneShape::Rectangle, {40, 20}, -1, 10, 0});
+    });
+    check(engine.getSnapshot().mapRevision == 1 && !engine.applyPathResult(0, moving, {}),
+          "Invalid edits leave the revision unchanged. Stale plans must be ignored.");
+    for (int tick = 0; tick < 400; ++tick) engine.step(0.05);
+    const int settled = requests;
+    for (int tick = 0; tick < 400; ++tick) engine.step(0.05);
+    const auto blocked = engine.getSnapshot().uavs.front();
+    check(requests == settled && requests >= 3 && blocked.routeIssue && blocked.position.x < 110 &&
+          blocked.speed == 0 && blocked.cargo->payloadWeightKg == 3 && !blocked.cargo->delivered,
+          "An unchanged blocked route cannot trigger an endless sequence of planner calls.");
+    engine.setTarget(42, {85, 130});
+    check(!engine.getSnapshot().uavs.front().routeIssue, "A clear new mission resets the rejection.");
+    engine.addThreat({"cost", {60, 60}, 8, 0.5});
+    engine.addNoFlyZone({"clear", ZoneShape::Circle, {300, 200}, 0, 0, 12});
+    engine.step(0.05);
+    const auto replanned = engine.getSnapshot();
+    check(replanned.mapRevision == 3 && requests == settled + 2 && !replanned.uavs.front().plannedPath.empty() &&
+          replanned.uavs.front().plannedPath.back().distanceTo({85, 130}) == 0,
+          "Edits must invalidate the staged route and trigger one new plan for the same goal.");
+    engine.reset();
+    check(!engine.getSnapshot().uavs.front().routeIssue && !engine.getSnapshot().mapRevision,
+          "Reset must discard the retry state.");
+}
+
+void testReturnCostForEachRole() {
+    for (auto type : {UAVType::Recon, UAVType::Cargo, UAVType::Relay}) {
+        Scenario scene;
+        scene.base.position = {120, 125};
+        auto spec = drone(1, type, {25, 35});
+        spec.batteryPct = 19;
+        if (type == UAVType::Recon) spec.sensorDuty = 0.75;
+        if (type == UAVType::Cargo) spec.payloadWeightKg = 4;
+        scene.uavs.push_back(spec);
+        SimulationEngine engine(scene, [](const WorldSnapshot&, const UAVSnapshot& u) {
+            return PathResult{true, {u.position, {120, 35}, u.target}, {}};
+        });
+        engine.start();
+        engine.step(0.05);
+        auto u = engine.getSnapshot().uavs.front();
+        const auto estimate = u.returnEnergy;
+        check(estimate && u.flightMode == FlightMode::ReturningHome && !u.landedAtBase,
+              "Each type must budget the route before landing.");
+        for (int tick = 0; tick < 500 && !u.landedAtBase; ++tick) {
+            engine.step(0.05);
+            u = engine.getSnapshot().uavs.front();
+        }
+        const double capacity = type == UAVType::Recon ? 100.0 : type == UAVType::Cargo ? 160.0 : 120.0;
+        // Match the absolute Wh tolerance of testReturnCornerMatchesEnergyEstimate.
+        const double flownWh = (spec.batteryPct - u.batteryPct) * capacity / 100.0;
+        check(u.landedAtBase && u.position.distanceTo(scene.base.position) == 0 &&
+              near(estimate->reserveWh, capacity * 0.2) &&
+              std::abs(estimate->requiredWh - flownWh) < 1e-8,
+              "The estimated Wh must match actual consumption on the curved return.");
+        if (type == UAVType::Cargo) {
+            check(!u.cargo->delivered && u.cargo->payloadWeightKg == 4, "RTL preserves undelivered cargo.");
+        }
+        engine.step(1);
+        check(engine.getSnapshot().uavs.front().batteryPct == u.batteryPct, "A landed UAV draws no power.");
+    }
+}
+
 } // namespace
 
 int main() {
+    testExactObstacleJoin();
+    testLiveEditsAndRetryLimit();
+    testReturnCostForEachRole();
     testRunLoop();
     testCommandsAndReset();
     testInvalidInputs();
