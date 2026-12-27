@@ -11,8 +11,134 @@
 #include <QTabWidget>
 #include <QToolBar>
 #include <QVBoxLayout>
+#include <QItemSelectionModel>
+#include <QLineF>
+#include <QStringList>
+#include <type_traits>
+#include <vector>
 
 #include <algorithm>
+
+namespace {
+
+template <typename T, typename = void>
+struct HasExitReplayView : std::false_type {};
+template <typename T>
+struct HasExitReplayView<T, std::void_t<decltype(std::declval<T*>()->exitReplayView())>> : std::true_type {};
+
+template <typename ChartT, typename RecT, typename = void>
+struct HasUpdateFromReplayWindow : std::false_type {};
+template <typename ChartT, typename RecT>
+struct HasUpdateFromReplayWindow<
+    ChartT, RecT,
+    std::void_t<decltype(std::declval<ChartT*>()->updateFromReplayWindow(
+        std::declval<const RecT&>(), std::declval<std::size_t>()))>> : std::true_type {};
+
+template <typename ChartT, typename VecT, typename = void>
+struct HasUpdateFromReplayFrames : std::false_type {};
+template <typename ChartT, typename VecT>
+struct HasUpdateFromReplayFrames<
+    ChartT, VecT,
+    std::void_t<decltype(std::declval<ChartT*>()->updateFromReplayFrames(
+        std::declval<const VecT&>()))>> : std::true_type {};
+
+template <typename ModelT, typename = void>
+struct HasRowForUavId : std::false_type {};
+template <typename ModelT>
+struct HasRowForUavId<
+    ModelT,
+    std::void_t<decltype(std::declval<const ModelT*>()->rowForUavId(std::declval<int>()))>> : std::true_type {};
+
+template <typename ModelT, typename = void>
+struct HasUavIdAtRow : std::false_type {};
+template <typename ModelT>
+struct HasUavIdAtRow<
+    ModelT,
+    std::void_t<decltype(std::declval<const ModelT*>()->uavIdAtRow(std::declval<int>()))>> : std::true_type {};
+
+int parseUavIdText(const QString& text) {
+    QString cleaned = text.trimmed();
+    if (cleaned.startsWith('U', Qt::CaseInsensitive)) {
+        cleaned = cleaned.mid(1);
+    }
+    bool ok = false;
+    const int id = cleaned.toInt(&ok);
+    return ok ? id : -1;
+}
+
+template <typename ModelT>
+int findRowForUavId(const ModelT* model, int uavId) {
+    if (!model || uavId < 0) return -1;
+    if constexpr (HasRowForUavId<ModelT>::value) {
+        return model->rowForUavId(uavId);
+    } else {
+        const int rows = model->rowCount();
+        for (int r = 0; r < rows; ++r) {
+            if (parseUavIdText(model->index(r, 0).data(Qt::DisplayRole).toString()) == uavId) {
+                return r;
+            }
+        }
+        return -1;
+    }
+}
+
+template <typename ModelT>
+int extractUavIdFromRow(const ModelT* model, int row) {
+    if (!model || row < 0 || row >= model->rowCount()) return -1;
+    if constexpr (HasUavIdAtRow<ModelT>::value) {
+        return model->uavIdAtRow(row);
+    } else {
+        return parseUavIdText(model->index(row, 0).data(Qt::DisplayRole).toString());
+    }
+}
+template <typename ChartT, typename AdapterT>
+void applyChartReplayWindow(ChartT* chart, const AdapterT* adapter, std::size_t clamped) {
+    using RecorderT = std::decay_t<decltype(adapter->telemetryRecorder())>;
+    if constexpr (HasUpdateFromReplayWindow<ChartT, RecorderT>::value) {
+        chart->updateFromReplayWindow(adapter->telemetryRecorder(), clamped);
+    } else if constexpr (HasUpdateFromReplayFrames<ChartT, std::vector<RecordedFrame>>::value) {
+        std::vector<RecordedFrame> frames;
+        frames.reserve(clamped + 1);
+        for (std::size_t i = 0; i <= clamped; ++i) {
+            const auto f = adapter->replayFrameAt(i);
+            if (f.has_value()) {
+                frames.push_back(*f);
+            }
+        }
+        chart->updateFromReplayFrames(frames);
+    } else {
+        chart->clear();
+        const std::size_t step = std::max<std::size_t>(1, adapter->replayFrameCount() / 500);
+        for (std::size_t i = 0; i <= clamped; i += step) {
+            const auto f = adapter->replayFrameAt(i);
+            if (f.has_value()) {
+                chart->updateFromFrame(*f);
+            }
+        }
+        if (clamped % step != 0) {
+            const auto lastF = adapter->replayFrameAt(clamped);
+            if (lastF.has_value()) {
+                chart->updateFromFrame(*lastF);
+            }
+        }
+    }
+}
+
+template <typename ChartT>
+bool tryChartExitReplayView(ChartT* chart) {
+    if constexpr (HasExitReplayView<ChartT>::value) {
+        if (chart) {
+            QSignalBlocker blocker(chart);
+            chart->exitReplayView();
+        }
+        return true;
+    } else {
+        (void)chart;
+        return false;
+    }
+}
+
+} // namespace
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     setWindowTitle("AeroGrid - Tactical Command GUI");
@@ -62,16 +188,12 @@ connect(actPause, &QAction::triggered, this, [this]() {
     statusBar()->showMessage("Simülasyon duraklatıldı.");
 });
 connect(actReset, &QAction::triggered, this, [this]() {
-    if (!engine_) return;
-    engine_->reset();
-    wasInReplayMode_ = false;
-    lastChartReplayIndex_.reset();
-#ifdef AEROGRID_HAS_TELEMETRY_QT
-    if (chartDashboard_) chartDashboard_->clear();
-#endif
-    refreshSnapshot();
-    statusBar()->showMessage("Simülasyon sıfırlandı.");
-});
+        if (!engine_) return;
+        engine_->reset();
+        resetUiStateForNewRun();
+        refreshSnapshot();
+        statusBar()->showMessage("Simülasyon sıfırlandı.");
+    });
 
     // Merkez: Taktik Harita
     mapScene_ = new TacticalMapScene(this);
@@ -128,22 +250,38 @@ connect(actReset, &QAction::triggered, this, [this]() {
 #ifdef AEROGRID_HAS_TELEMETRY_QT
     telemetryModel_ = new TelemetryTableModel(this);
     telemetryTable_->setModel(telemetryModel_);
-
-    connect(telemetryTable_, &QTableView::clicked, this, [this](const QModelIndex& idx) {
-        if (!telemetryModel_) return;
-        const int uavId = telemetryModel_->uavIdAtRow(idx.row());
-        if (uavId >= 0) {
-            selectedUavId_ = uavId;
-            if (mapScene_) mapScene_->setSelectedUavId(uavId);
-            if (chartDashboard_) chartDashboard_->selectUav(uavId);
-            refreshSnapshot();
-        }
-    });
 #else
     mockTelemetryModel_ = new QStandardItemModel(0, 5, this);
     mockTelemetryModel_->setHorizontalHeaderLabels({"ID", "X", "Y", "Hız", "Batarya %"});
     telemetryTable_->setModel(mockTelemetryModel_);
 #endif
+
+    connect(telemetryTable_, &QTableView::clicked, this, [this](const QModelIndex& idx) {
+        if (!idx.isValid()) return;
+#ifdef AEROGRID_HAS_TELEMETRY_QT
+        const int uavId = extractUavIdFromRow(telemetryModel_, idx.row());
+#else
+        const int uavId = extractUavIdFromRow(mockTelemetryModel_, idx.row());
+#endif
+        if (uavId >= 0) {
+            selectUavUnified(uavId);
+        }
+    });
+
+    if (telemetryTable_ && telemetryTable_->selectionModel()) {
+        connect(telemetryTable_->selectionModel(), &QItemSelectionModel::currentRowChanged,
+                this, [this](const QModelIndex& current, const QModelIndex&) {
+                    if (!current.isValid()) return;
+#ifdef AEROGRID_HAS_TELEMETRY_QT
+                    const int uavId = extractUavIdFromRow(telemetryModel_, current.row());
+#else
+                    const int uavId = extractUavIdFromRow(mockTelemetryModel_, current.row());
+#endif
+                    if (uavId >= 0) {
+                        selectUavUnified(uavId);
+                    }
+                });
+    }
 
     bottomLayout->addWidget(telemetryTable_, 1);
     bottomLayout->addWidget(new QLabel("Replay Zaman Çizelgesi:", bottomContainer));
@@ -176,6 +314,10 @@ connect(actReset, &QAction::triggered, this, [this]() {
 });
     connect(controlPanel_, &ControlPanelDock::zoneRadiusChanged, mapScene_, &TacticalMapScene::setDefaultZoneRadius);
     connect(controlPanel_, &ControlPanelDock::formationChanged, this, [this](const QString& f) {
+        if (engine_->isInReplayMode()) {
+    statusBar()->showMessage("Replay modunda dünya değiştirilemez. Önce canlı moda geçin.", 3000);
+    return;
+}
         if (engine_) engine_->setFormation(f);
     });
     connect(controlPanel_, &ControlPanelDock::baseRangeToggled, mapScene_, &TacticalMapScene::setShowBaseRange);
@@ -185,15 +327,15 @@ connect(actReset, &QAction::triggered, this, [this]() {
     connect(controlPanel_, &ControlPanelDock::threatZonesToggled, mapScene_, &TacticalMapScene::setShowThreatZones);
     connect(controlPanel_, &ControlPanelDock::gridToggled, mapScene_, &TacticalMapScene::setShowGrid);
 
-    connect(mapScene_, &TacticalMapScene::uavSelected, this, [this](int id) {
-        selectedUavId_ = id;
-#ifdef AEROGRID_HAS_TELEMETRY_QT
-        if (chartDashboard_) chartDashboard_->selectUav(id);
-#endif
-        refreshSnapshot();
+    connect(mapScene_, &TacticalMapScene::uavSelected, this, [this](int uavId) {
+        selectUavUnified(uavId);
     });
     connect(mapScene_, &TacticalMapScene::waypointRequested, this, [this](int id, const QPointF& pt) {
         if (!engine_) return;
+        if (engine_->isInReplayMode()) {
+    statusBar()->showMessage("Replay modunda dünya değiştirilemez. Önce canlı moda geçin.", 3000);
+    return;
+}
         try {
             engine_->setTarget(id, pt);
             refreshSnapshot();
@@ -203,26 +345,47 @@ connect(actReset, &QAction::triggered, this, [this]() {
     });
     connect(mapScene_, &TacticalMapScene::addRadarRequested, this, [this](const QPointF& c, double r) {
         if (!engine_) return;
+        if (engine_->isInReplayMode()) {
+            statusBar()->showMessage("Replay modunda dünya değiştirilemez. Önce canlı moda geçin.", 3000);
+            return;
+        }
         try {
             ZoneSnapshot z;
             z.type = ZoneType::Radar;
             z.shape = ZoneShapeType::Circle;
             z.center = c;
             z.radius = r;
+
+            QString overlapWarn;
+            if (hasZoneOverlapWithUav(z, overlapWarn)) {
+                statusBar()->showMessage(overlapWarn, 4000);
+            }
+
             engine_->addThreat(z);
             refreshSnapshot();
         } catch (const std::exception& ex) {
             QMessageBox::warning(this, "Radar Ekleme Hatası", QString::fromUtf8(ex.what()));
         }
     });
+
     connect(mapScene_, &TacticalMapScene::addNoFlyRequested, this, [this](const QPointF& c, double r) {
         if (!engine_) return;
+        if (engine_->isInReplayMode()) {
+            statusBar()->showMessage("Replay modunda dünya değiştirilemez. Önce canlı moda geçin.", 3000);
+            return;
+        }
         try {
             ZoneSnapshot z;
             z.type = ZoneType::NoFly;
             z.shape = ZoneShapeType::Circle;
             z.center = c;
             z.radius = r;
+
+            QString overlapWarn;
+            if (hasZoneOverlapWithUav(z, overlapWarn)) {
+                statusBar()->showMessage(overlapWarn, 4000);
+            }
+
             engine_->addNoFlyZone(z);
             refreshSnapshot();
         } catch (const std::exception& ex) {
@@ -237,13 +400,124 @@ connect(actReset, &QAction::triggered, this, [this]() {
     });
 }
 
-void MainWindow::bindEngine(ISimulationEngine* engine) {
-    engine_ = engine;
+void MainWindow::resetUiStateForNewRun() {
+    selectedUavId_ = -1;
     wasInReplayMode_ = false;
     lastChartReplayIndex_.reset();
+    lastLiveChartTimestamp_ = -1.0;
+
+    if (mapScene_) {
+        QSignalBlocker blocker(mapScene_);
+        mapScene_->setSelectedUavId(-1);
+    }
+    if (controlPanel_) {
+        controlPanel_->updateSelectedUav(nullptr);
+        controlPanel_->setActiveMode(InteractionMode::Select);
+    }
+    if (telemetryTable_ && telemetryTable_->selectionModel()) {
+        QSignalBlocker blocker(telemetryTable_->selectionModel());
+        telemetryTable_->clearSelection();
+    }
 #ifdef AEROGRID_HAS_TELEMETRY_QT
-    if (chartDashboard_) chartDashboard_->clear();
+    if (chartDashboard_) {
+        QSignalBlocker blocker(chartDashboard_);
+        chartDashboard_->clear();
+    }
 #endif
+}
+
+bool MainWindow::hasZoneOverlapWithUav(const ZoneSnapshot& zone, QString& warningOut) const {
+    if (!engine_) return false;
+    const GuiWorldSnapshot snap = engine_->getSnapshot();
+    QStringList affected;
+    for (const auto& u : snap.uavs) {
+        bool inside = false;
+        if (zone.shape == ZoneShapeType::Rectangle) {
+            inside = zone.rect.contains(u.position);
+        } else {
+            inside = (QLineF(u.position, zone.center).length() <= zone.radius);
+        }
+        if (inside) {
+            affected.append(QStringLiteral("U%1").arg(u.id));
+        }
+    }
+    if (affected.isEmpty()) return false;
+    warningOut = QStringLiteral("Uyarı: Yeni alan şu araçların üstünü kaplıyor: %1")
+                     .arg(affected.join(", "));
+    return true;
+}
+
+void MainWindow::selectUavUnified(int uavId) {
+    GuiWorldSnapshot activeSnap;
+    bool hasSnap = false;
+    if (engine_) {
+        if (engine_->isInReplayMode()) {
+            const auto replaySnap = engine_->currentReplaySnapshot();
+            if (replaySnap.has_value()) {
+                activeSnap = *replaySnap;
+                hasSnap = true;
+            }
+        } else {
+            activeSnap = engine_->getSnapshot();
+            hasSnap = true;
+        }
+    }
+
+    const GuiUAVSnapshot* selected = nullptr;
+    if (hasSnap && uavId >= 0) {
+        for (const auto& u : activeSnap.uavs) {
+            if (u.id == uavId) {
+                selected = &u;
+                break;
+            }
+        }
+    }
+
+    selectedUavId_ = selected ? uavId : -1;
+
+    if (mapScene_) {
+        QSignalBlocker blocker(mapScene_);
+        mapScene_->setSelectedUavId(selectedUavId_);
+    }
+
+    if (controlPanel_) {
+        controlPanel_->updateSelectedUav(selected);
+    }
+
+    if (telemetryTable_ && telemetryTable_->selectionModel()) {
+        QSignalBlocker blocker(telemetryTable_->selectionModel());
+#ifdef AEROGRID_HAS_TELEMETRY_QT
+        const int row = findRowForUavId(telemetryModel_, selectedUavId_);
+        if (row >= 0 && telemetryModel_) {
+            const QModelIndex idx = telemetryModel_->index(row, 0);
+            telemetryTable_->selectionModel()->setCurrentIndex(
+                idx, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        } else {
+            telemetryTable_->clearSelection();
+        }
+#else
+        const int row = findRowForUavId(mockTelemetryModel_, selectedUavId_);
+        if (row >= 0 && mockTelemetryModel_) {
+            const QModelIndex idx = mockTelemetryModel_->index(row, 0);
+            telemetryTable_->selectionModel()->setCurrentIndex(
+                idx, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        } else {
+            telemetryTable_->clearSelection();
+        }
+#endif
+    }
+
+#ifdef AEROGRID_HAS_TELEMETRY_QT
+    if (chartDashboard_ && selectedUavId_ >= 0 && chartDashboard_->selectedUavId() != selectedUavId_) {
+        QSignalBlocker blocker(chartDashboard_);
+        chartDashboard_->selectUav(selectedUavId_);
+    }
+#endif
+}
+
+void MainWindow::bindEngine(ISimulationEngine* engine) {
+    engine_ = engine;
+    resetUiStateForNewRun();
     refreshSnapshot();
 }
 
@@ -287,6 +561,9 @@ void MainWindow::renderSnapshot(const GuiWorldSnapshot& s) {
         }
         controlPanel_->updateSelectedUav(selected);
         controlPanel_->updateFormationStatus(s.formationStatus, s.hasFormationStatus);
+        if (!s.formationStatus.selected.isEmpty()) {
+            controlPanel_->setFormationSelection(s.formationStatus.selected);
+        }
     }
 }
 
@@ -320,21 +597,9 @@ void MainWindow::rebuildChartUpToFrame(const CoreEngineAdapter* adapter, std::si
 
     const int prevSelected = (selectedUavId_ >= 0) ? selectedUavId_ : chartDashboard_->selectedUavId();
     QSignalBlocker blocker(chartDashboard_);
-    chartDashboard_->clear();
 
-    const std::size_t step = std::max<std::size_t>(1, clamped / 120);
-    for (std::size_t i = 0; i <= clamped; i += step) {
-        const auto f = adapter->replayFrameAt(i);
-        if (f.has_value()) {
-            chartDashboard_->updateFromFrame(*f);
-        }
-    }
-    if (clamped % step != 0) {
-        const auto lastF = adapter->replayFrameAt(clamped);
-        if (lastF.has_value()) {
-            chartDashboard_->updateFromFrame(*lastF);
-        }
-    }
+    applyChartReplayWindow(chartDashboard_, adapter, clamped);
+
     if (prevSelected >= 0) {
         chartDashboard_->selectUav(prevSelected);
     }
@@ -370,6 +635,9 @@ void MainWindow::refreshSnapshot() {
                 }
             }
 #endif
+            if (selectedUavId_ >= 0) {
+                selectUavUnified(selectedUavId_);
+            }
         }
     } else {
         const GuiWorldSnapshot s = engine_->getSnapshot();
@@ -378,29 +646,34 @@ void MainWindow::refreshSnapshot() {
 #ifdef AEROGRID_HAS_TELEMETRY_QT
         if (auto* adapter = dynamic_cast<CoreEngineAdapter*>(engine_)) {
             if (wasInReplayMode_) {
-                const std::size_t count = adapter->replayFrameCount();
-                if (count > 0) {
-                    rebuildChartUpToFrame(adapter, count - 1);
+                if (!tryChartExitReplayView(chartDashboard_)) {
+                    const std::size_t count = adapter->replayFrameCount();
+                    if (count > 0) {
+                        rebuildChartUpToFrame(adapter, count - 1);
+                    }
                 }
                 wasInReplayMode_ = false;
                 lastChartReplayIndex_.reset();
             }
+
             const WorldSnapshot coreSnap = adapter->getCoreSnapshot();
             if (telemetryModel_) telemetryModel_->updateFromSnapshot(coreSnap);
-            if (chartDashboard_) chartDashboard_->updateFromSnapshot(coreSnap);
+            if (chartDashboard_ &&
+                (lastLiveChartTimestamp_ < 0.0 || coreSnap.simTimeSec > lastLiveChartTimestamp_ + 1e-9)) {
+                chartDashboard_->updateFromSnapshot(coreSnap);
+                lastLiveChartTimestamp_ = coreSnap.simTimeSec;
+            }
         }
 #else
         wasInReplayMode_ = false;
         lastChartReplayIndex_.reset();
 #endif
+        if (selectedUavId_ >= 0) {
+            selectUavUnified(selectedUavId_);
+        }
     }
 
     syncReplaySlider();
-    if (controlPanel_) {
-        if (auto* adapter = dynamic_cast<CoreEngineAdapter*>(engine_)) {
-            controlPanel_->setFormationSelection(adapter->currentFormation());
-        }
-    }
 }
 
 void MainWindow::onReplaySliderChanged(int index) {
@@ -414,13 +687,10 @@ void MainWindow::onLoadJson() {
     if (path.isEmpty() || !engine_) return;
     QString err;
     if (!engine_->loadScenario(path, err)) {
+        // Hatalı yüklemede çalışan senaryo ve geçmiş korunur
         QMessageBox::warning(this, "Senaryo Hatası", err);
     } else {
-        wasInReplayMode_ = false;
-        lastChartReplayIndex_.reset();
-#ifdef AEROGRID_HAS_TELEMETRY_QT
-        if (chartDashboard_) chartDashboard_->clear();
-#endif
+        resetUiStateForNewRun();
         refreshSnapshot();
         statusBar()->showMessage("Senaryo yüklendi: " + path, 3000);
     }

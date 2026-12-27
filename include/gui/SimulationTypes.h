@@ -60,6 +60,7 @@ struct GuiUAVSnapshot {
     int patrolWaypointIndex = -1;
     QString routeIssue;
     QString emergencyReason;
+    bool landedAtBase = false;
 };
 
 struct ObstacleSnapshot {

@@ -5,9 +5,12 @@
 #include <algorithm>
 #include <exception>
 #include <cmath>
+#include <optional>
+#include <type_traits>
 
 namespace {
-    QString formationTypeToQString(FormationType f) {
+
+QString formationTypeToQString(FormationType f) {
     switch (f) {
         case FormationType::V:      return QStringLiteral("V-Formation");
         case FormationType::Circle: return QStringLiteral("Circle");
@@ -16,8 +19,107 @@ namespace {
     return QStringLiteral("None");
 }
 
+template <typename T, typename = void>
+struct HasLandedAtBase : std::false_type {};
+template <typename T>
+struct HasLandedAtBase<T, std::void_t<decltype(std::declval<const T&>().landedAtBase)>> : std::true_type {};
+
+template <typename T>
+bool readLandedAtBase(const T& u) {
+    if constexpr (HasLandedAtBase<T>::value) {
+        return u.landedAtBase;
+    }
+    return false;
+}
+
+template <typename T, typename = void>
+struct HasFrameObstacles : std::false_type {};
+template <typename T>
+struct HasFrameObstacles<T, std::void_t<decltype(std::declval<const T&>().obstacles)>> : std::true_type {};
+
+template <typename T, typename = void>
+struct HasSelectedFormation : std::false_type {};
+template <typename T>
+struct HasSelectedFormation<T, std::void_t<decltype(std::declval<const T&>().selectedFormation)>> : std::true_type {};
+
+template <typename T, typename = void>
+struct HasFormationField : std::false_type {};
+template <typename T>
+struct HasFormationField<T, std::void_t<decltype(std::declval<const T&>().formation)>> : std::true_type {};
+
+template <typename T, typename = void>
+struct HasContextFlag : std::false_type {};
+template <typename T>
+struct HasContextFlag<T, std::void_t<decltype(std::declval<const T&>().hasContext)>> : std::true_type {};
+
+template <typename RecT, typename SnapT, typename = void>
+struct HasTwoArgRecordIfDue : std::false_type {};
+template <typename RecT, typename SnapT>
+struct HasTwoArgRecordIfDue<
+    RecT, SnapT,
+    std::void_t<decltype(std::declval<RecT&>().recordIfDue(
+        std::declval<const SnapT&>(), std::nullopt))>> : std::true_type {};
+
+template <typename RecT, typename SnapT, typename CtxT, typename = void>
+struct HasRecordIfDueWithOptionalCtx : std::false_type {};
+template <typename RecT, typename SnapT, typename CtxT>
+struct HasRecordIfDueWithOptionalCtx<
+    RecT, SnapT, CtxT,
+    std::void_t<decltype(std::declval<RecT&>().recordIfDue(
+        std::declval<const SnapT&>(),
+        std::declval<const std::optional<CtxT>&>()))>> : std::true_type {};
+
+template <typename T, typename = void>
+struct HasAppliedFormationField : std::false_type {};
+template <typename T>
+struct HasAppliedFormationField<T, std::void_t<decltype(std::declval<T&>().appliedFormation)>> : std::true_type {};
+
+template <typename T, typename = void>
+struct HasActiveMemberIdsField : std::false_type {};
+template <typename T>
+struct HasActiveMemberIdsField<T, std::void_t<decltype(std::declval<T&>().activeMemberIds)>> : std::true_type {};
+
+template <typename T, typename = void>
+struct HasReasonField : std::false_type {};
+template <typename T>
+struct HasReasonField<T, std::void_t<decltype(std::declval<T&>().reason)>> : std::true_type {};
+
+template <typename RecT, typename SnapT>
+void recordSnapshotWithoutContext(RecT& recorder, const SnapT& snap) {
+    if constexpr (HasTwoArgRecordIfDue<RecT, SnapT>::value) {
+        recorder.recordIfDue(snap, std::nullopt);
+    } else {
+        recorder.recordIfDue(snap);
+    }
+}
+
+template <typename FrameT, typename RecT, typename SnapT, typename StatusT>
+void recordStepSnapshot(RecT& recorder, const SnapT& snap, const StatusT& fs) {
+    if constexpr (HasFormationField<FrameT>::value) {
+        using CtxT = std::decay_t<decltype(std::declval<const FrameT&>().formation)>;
+        if constexpr (HasRecordIfDueWithOptionalCtx<RecT, SnapT, CtxT>::value) {
+            CtxT ctx{};
+            if constexpr (HasSelectedFormation<CtxT>::value) {
+                ctx.selectedFormation = snap.formation;
+            }
+            if constexpr (HasAppliedFormationField<CtxT>::value) {
+                ctx.appliedFormation = fs.applied;
+            }
+            if constexpr (HasActiveMemberIdsField<CtxT>::value) {
+                ctx.activeMemberIds = fs.members;
+            }
+            if constexpr (HasReasonField<CtxT>::value) {
+                ctx.reason = fs.reason;
+            }
+            recorder.recordIfDue(snap, std::optional<CtxT>(ctx));
+            return;
+        }
+    }
+    recordSnapshotWithoutContext(recorder, snap);
+}
+
 double computeVisualAltitude(const UAVSnapshot& u, const Vec2& basePosition) {
-    if (u.flightMode == FlightMode::Emergency) {
+    if (u.flightMode == FlightMode::Emergency || readLandedAtBase(u)) {
         return 0.0;
     }
 
@@ -65,7 +167,11 @@ GuiUAVSnapshot convertUav(const UAVSnapshot& cu, const Vec2& basePosition) {
     gu.headingRad = cu.headingRad;
     gu.speed = cu.speed;
 
-    if (cu.altitude > 0.0) {
+    gu.landedAtBase = readLandedAtBase(cu);
+    if (gu.landedAtBase) {
+        gu.altitude = 0.0;
+        gu.altitudeIsEstimated = false;
+    } else if (cu.altitude > 0.0) {
         gu.altitude = cu.altitude;
         gu.altitudeIsEstimated = false;
     } else {
@@ -107,92 +213,6 @@ GuiUAVSnapshot convertUav(const UAVSnapshot& cu, const Vec2& basePosition) {
     }
     if (cu.emergencyReason.has_value()) {
         gu.emergencyReason = QString::fromStdString(*cu.emergencyReason);
-    }
-
-    if (!cu.plannedPath.empty()) {
-        gu.plannedPath.push_back(gu.position);
-        for (const auto& wp : cu.plannedPath) {
-            gu.plannedPath.push_back(QPointF(wp.x, wp.y));
-        }
-    }
-    return gu;
-}
-    void applyDefaultAltitudes(std::vector<UAVSnapshot>& uavs, const Vec2& basePosition) {
-    for (auto& u : uavs) {
-        if (u.altitude > 0.0) continue; // Core gerçek irtifa verirse dokunma
-
-        if (u.flightMode == FlightMode::Emergency) {
-            u.altitude = 0.0;
-            continue;
-        }
-
-        double cruiseAlt = 100.0;
-        switch (u.type) {
-            case UAVType::Recon: cruiseAlt = 120.0; break;
-            case UAVType::Cargo: cruiseAlt = 80.0;  break;
-            case UAVType::Relay: cruiseAlt = 180.0; break;
-        }
-        cruiseAlt += (u.id % 3) * 5.0;
-
-        const double speed = u.velocity.length();
-        const double speedRatio = (u.maxSpeed > 1e-6)
-            ? std::clamp(speed / u.maxSpeed, 0.0, 1.0)
-            : 0.0;
-
-        // Seyir hâlinde tam irtifa, yavaşlayınca/dönüşlerde hafif alçalma
-        double alt = cruiseAlt - (1.0 - speedRatio) * 12.0;
-
-        // Eve dönerken üsse yaklaştıkça kademeli alçalma
-        if (u.flightMode == FlightMode::ReturningHome) {
-            const double distToBase = u.position.distanceTo(basePosition);
-            const double approachFactor = std::clamp(distToBase / 150.0, 0.15, 1.0);
-            alt *= approachFactor;
-        } else if (u.flightMode == FlightMode::Completed) {
-            alt = std::max(15.0, cruiseAlt * 0.45);
-        }
-
-        // Uçuş sırasında hafif barometrik/rüzgâr salınımı (±2.5 m)
-        const double phase = (100.0 - u.batteryPct) * 6.0
-                           + (u.position.x + u.position.y) * 0.02
-                           + u.id * 1.7;
-        alt += std::sin(phase) * 2.5;
-
-        u.altitude = std::max(0.0, alt);
-    }
-}
-
-void applyDefaultAltitudes(WorldSnapshot& world) {
-    applyDefaultAltitudes(world.uavs, world.base.position);
-}
-
-GuiUAVSnapshot convertUav(const UAVSnapshot& cu) {
-    GuiUAVSnapshot gu;
-    gu.id = cu.id;
-    gu.commRange = cu.commRange;
-    switch (cu.type) {
-        case UAVType::Recon: gu.type = GuiUAVType::Recon; break;
-        case UAVType::Cargo: gu.type = GuiUAVType::Cargo; break;
-        case UAVType::Relay: gu.type = GuiUAVType::Relay; break;
-    }
-    gu.position = QPointF(cu.position.x, cu.position.y);
-    gu.headingRad = cu.headingRad;
-    gu.speed = cu.speed;
-    gu.altitude = cu.altitude;
-    gu.battery = cu.batteryPct;
-
-    switch (cu.flightMode) {
-        case FlightMode::Idle:           gu.mode = GuiFlightMode::Idle; break;
-        case FlightMode::FollowingRoute: gu.mode = GuiFlightMode::FollowingRoute; break;
-        case FlightMode::Evading:        gu.mode = GuiFlightMode::Evading; break;
-        case FlightMode::ReturningHome:  gu.mode = GuiFlightMode::ReturningHome; break;
-        case FlightMode::Completed:      gu.mode = GuiFlightMode::Completed; break;
-        case FlightMode::Emergency:      gu.mode = GuiFlightMode::Emergency; break;
-    }
-
-    switch (cu.commStatus) {
-        case CommStatus::Connected:    gu.comm = GuiCommStatus::Connected; break;
-        case CommStatus::Relayed:      gu.comm = GuiCommStatus::Relayed; break;
-        case CommStatus::Disconnected: gu.comm = GuiCommStatus::Disconnected; break;
     }
 
     if (!cu.plannedPath.empty()) {
@@ -266,6 +286,47 @@ void appendObstacles(GuiWorldSnapshot& gw, const std::vector<ZoneSpec>& obstacle
             ob.radius = 0.0;
         }
         gw.obstacles.push_back(ob);
+    }
+}
+
+template <typename FrameT>
+void appendFrameObstacles(GuiWorldSnapshot& gw,
+                          const FrameT& frame,
+                          const std::vector<ZoneSpec>& fallbackObstacles) {
+    if constexpr (HasFrameObstacles<FrameT>::value) {
+        appendObstacles(gw, frame.obstacles);
+    } else {
+        appendObstacles(gw, fallbackObstacles);
+    }
+}
+
+template <typename FrameT>
+void applyFrameFormation(GuiWorldSnapshot& gw,
+                         const FrameT& frame,
+                         FormationType fallbackSelected) {
+    if constexpr (HasSelectedFormation<FrameT>::value) {
+        gw.formationStatus.selected = formationTypeToQString(frame.selectedFormation);
+    } else {
+        gw.formationStatus.selected = formationTypeToQString(fallbackSelected);
+    }
+
+    gw.hasFormationStatus = false;
+    gw.formationStatus.applied = QStringLiteral("Durum kaydı yok");
+    gw.formationStatus.members.clear();
+    gw.formationStatus.reason.clear();
+
+    if constexpr (HasFormationField<FrameT>::value) {
+        using FmtT = std::decay_t<decltype(frame.formation)>;
+        if constexpr (HasContextFlag<FmtT>::value) {
+            if (frame.formation.hasContext) {
+                gw.hasFormationStatus = true;
+                gw.formationStatus.applied = formationTypeToQString(frame.formation.appliedFormation);
+                for (int id : frame.formation.activeMemberIds) {
+                    gw.formationStatus.members.push_back(id);
+                }
+                gw.formationStatus.reason = QString::fromStdString(frame.formation.reason);
+            }
+        }
     }
 }
 
@@ -347,7 +408,8 @@ void CoreEngineAdapter::rebuildEngine() {
     replayController_.exitReplay();
     recorder_.clear();
     recorder_.startRecording();
-    recorder_.recordIfDue(runtime_->getSnapshot());
+    // İlk t=0 karesinde sahte aktif grup uydurma; bağlamı nullopt bırak
+    recordSnapshotWithoutContext(recorder_, runtime_->getSnapshot());
 }
 
 void CoreEngineAdapter::start() {
@@ -373,7 +435,9 @@ void CoreEngineAdapter::step(double dt) {
     if (!runtime_ || !runtime_->isRunning()) return;
     try {
         runtime_->step(dt);
-        recorder_.recordIfDue(runtime_->getSnapshot());
+        const WorldSnapshot snap = runtime_->getSnapshot();
+        const FormationStatus fs = runtime_->formationStatus();
+        recordStepSnapshot<RecordedFrame>(recorder_, snap, fs);
     } catch (const std::exception& ex) {
         qWarning() << "CoreEngineAdapter::step error:" << ex.what();
     }
@@ -395,9 +459,9 @@ GuiWorldSnapshot CoreEngineAdapter::convertToGuiSnapshot(
     appendZones(gw, cw.threats, cw.noFlyZones);
     appendObstacles(gw, cw.obstacles);
 
+    gw.formationStatus.selected = formationTypeToQString(cw.formation);
     if (formationStatus) {
         gw.hasFormationStatus = true;
-        gw.formationStatus.selected = formationTypeToQString(formationStatus->selected);
         gw.formationStatus.applied = formationTypeToQString(formationStatus->applied);
         for (int id : formationStatus->members) {
             gw.formationStatus.members.push_back(id);
@@ -405,7 +469,6 @@ GuiWorldSnapshot CoreEngineAdapter::convertToGuiSnapshot(
         gw.formationStatus.reason = QString::fromStdString(formationStatus->reason);
     } else {
         gw.hasFormationStatus = false;
-        gw.formationStatus.selected = formationTypeToQString(cw.formation);
         gw.formationStatus.applied = QStringLiteral("None");
     }
     return gw;
@@ -474,11 +537,10 @@ GuiWorldSnapshot CoreEngineAdapter::convertFrameToGuiSnapshot(const RecordedFram
         }
         gw.uavs.push_back(std::move(gu));
     }
+
     appendZones(gw, frame.threats, frame.noFlyZones);
-    appendObstacles(gw, scenario_.obstacles);
-    gw.hasFormationStatus = false;
-    gw.formationStatus.selected = currentFormation();
-    gw.formationStatus.applied = QStringLiteral("None");
+    appendFrameObstacles(gw, frame, scenario_.obstacles);
+    applyFrameFormation(gw, frame, scenario_.formation);
     return gw;
 }
 

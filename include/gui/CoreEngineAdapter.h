@@ -36,7 +36,8 @@ public:
 
     std::size_t currentReplayIndex() const override;
     std::optional<RecordedFrame> replayFrameAt(std::size_t index) const;
-    
+    const TelemetryRecorder& telemetryRecorder() const { return recorder_; }
+
     std::size_t replayFrameCount() const override;
     bool enterReplayMode() override;
     void exitReplayMode() override;

@@ -20,6 +20,7 @@
 #include "telemetry/ChartDashboard.h"
 #include "telemetry/TelemetryTableModel.h"
 #endif
+
 class CoreEngineAdapter;
 
 class MainWindow : public QMainWindow {
@@ -36,9 +37,13 @@ private slots:
 
 private:
     void rebuildChartUpToFrame(const CoreEngineAdapter* adapter, std::size_t targetIdx);
+    void selectUavUnified(int uavId);
+    void resetUiStateForNewRun();
+    bool hasZoneOverlapWithUav(const ZoneSnapshot& zone, QString& warningOut) const;
 
     bool wasInReplayMode_ = false;
     std::optional<std::size_t> lastChartReplayIndex_;
+    double lastLiveChartTimestamp_ = -1.0;
 
     void applyDarkTheme();
     void setupUi();
