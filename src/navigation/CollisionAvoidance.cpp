@@ -671,6 +671,11 @@ std::vector<SteeringCommand> CollisionAvoidance::resolve(
                 const Vec2 at = ahead[std::min<std::size_t>(5, ahead.size() - 1)];
                 progress = (uav.position.distanceTo(goal) - at.distanceTo(goal)) / speed;
             }
+            if (intent.paced) {
+                const double pace = preferred.length() / speed;
+                progress = std::min(progress, pace) -
+                           std::max(0.0, intended.length() / speed - pace);
+            }
             double keepClear = 0.0;
             if (rightOfWay) {
                 const Vec2 from = rightOfWay->uav->position;

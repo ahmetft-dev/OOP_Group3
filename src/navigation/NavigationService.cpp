@@ -18,6 +18,8 @@ constexpr double slowdownRange = 16.0;    // error span from cruise to crawl
 constexpr double axisHoldError = 20.0;    // wait for followers before turning on
 constexpr double slotSpeedShare = 0.8;    // follower speed usable by a turning slot
 constexpr double axisLookahead = 40.0;
+constexpr double passingDistance = 55.0;  // start going round a member this close
+constexpr double passingAngle = 1.2;      // radians, the same side for everyone
 constexpr double axisAcceleration = 0.6;  // radians / second^2, no velocity jumps
 constexpr double pacedRange = 260.0;      // farther members are still gathering
 constexpr double boidsWeight = 0.1;
@@ -25,6 +27,10 @@ constexpr double formationSlewRate = 0.65; // radians / second
 constexpr double fullCircle = 6.28318530717958647692;
 constexpr double holdSeparation = 20.5;
 constexpr double holdRadius = 55.0;
+// Farther out, a queue can close the way: wait once the approach stops.
+constexpr double queueRange = 200.0;
+constexpr double queuePatience = 10.0;    // seconds without getting closer
+constexpr double approachStep = 2.0;      // counts as getting closer
 constexpr double radarMargin = 4.0;
 constexpr double radarForecastSeconds = 1.5;
 constexpr double hoverBerth = 27.0;  // planning radius around a hovering aircraft
@@ -182,6 +188,27 @@ Vec2 slideAroundThreats(const WorldSnapshot& world, Vec2 from, Vec2 velocity) {
     return velocity;
 }
 
+// Followers swapping slots meet head on. Turn the closing part of the velocity
+// to one side for everyone, so that they circle past each other.
+// Not beside radar: going round someone must not swing into coverage.
+Vec2 passMembers(const WorldSnapshot& world, const WorldSnapshot& group, int selfId,
+                 Vec2 position, Vec2 closing) {
+    if (closing.length() <= 1.0) return closing;
+    for (const auto& threat : world.threats) {
+        if (position.distanceTo(threat.center) < threat.radius + passingDistance) return closing;
+    }
+    const Vec2 direction = closing.normalized();
+    for (const auto& other : group.uavs) {
+        if (other.id == selfId) continue;
+        const Vec2 offset = other.position - position;
+        if (offset.length() > passingDistance ||
+            direction.x * offset.x + direction.y * offset.y <= 0.5 * offset.length()) continue;
+        const double c = std::cos(passingAngle), s = std::sin(passingAngle);
+        return {closing.x * c - closing.y * s, closing.x * s + closing.y * c};
+    }
+    return closing;
+}
+
 // A shared formation leg may be an identical current target OR a sufficiently
 // long, parallel route corridor. Do not compare the ultimate mission targets:
 // two aircraft can share an eastbound leg and later turn toward different jobs.
@@ -325,6 +352,7 @@ void NavigationService::configureFromScenario(const Scenario& scenario) {
     previousActiveFormationGoals_.clear();
     releasedIndividualGoals_.clear();
     waitingUavIds_.clear();
+    approaches_.clear();
     collision_.reset();
     for (const auto& spec : scenario.uavs) {
         collision_.setMotionLimits(spec.id,
@@ -401,6 +429,43 @@ void NavigationService::onMapChanged(const MapChange& change) {
     }
 }
 
+// Who waits outside an occupied target. Recomputed every step, so the wait ends
+// as soon as the target is freed or the mission changes.
+void NavigationService::updateWaiting(const WorldSnapshot& world, double dt) {
+    waitingUavIds_.clear();
+    std::vector<Approach> next;
+    for (const auto& uav : world.uavs) {
+        if (!canReceiveSteering(uav) || uav.plannedPath.empty()) continue;
+        // Another mission ended on this target and is still hovering there.
+        const bool occupied = std::any_of(world.uavs.begin(), world.uavs.end(),
+            [&uav](const UAVSnapshot& other) {
+                return other.id != uav.id && other.flightMode == FlightMode::Completed &&
+                       !isLanded(other) && other.position.distanceTo(uav.target) <= holdSeparation;
+            });
+        if (!occupied) continue;
+        const double distance = uav.position.distanceTo(uav.target);
+        Approach approach{uav.id, uav.target, distance, 0.0};
+        const auto known = std::find_if(approaches_.begin(), approaches_.end(),
+            [&uav](const Approach& a) {
+                return a.id == uav.id && a.target.distanceTo(uav.target) <= 1e-6;
+            });
+        if (known != approaches_.end()) {
+            approach = *known;
+            if (distance < approach.best - approachStep) {
+                approach.best = distance;
+                approach.stalledSeconds = 0.0;
+            } else {
+                approach.stalledSeconds += dt;
+            }
+        }
+        if (distance <= holdRadius ||
+            (distance <= queueRange && approach.stalledSeconds >= queuePatience))
+            waitingUavIds_.push_back(uav.id);
+        next.push_back(approach);
+    }
+    approaches_ = std::move(next);
+}
+
 std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnapshot& world, double dt) {
     if (!std::isfinite(dt) || dt <= 0.0) {
         throw std::invalid_argument("Formation steering step must be positive and finite");
@@ -474,6 +539,13 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
         return commands;
     }
 
+    // A waiting aircraft neither leads nor follows a formation.
+    updateWaiting(world, dt);
+    const auto isWaiting = [this](int id) {
+        return std::find(waitingUavIds_.begin(), waitingUavIds_.end(), id) !=
+               waitingUavIds_.end();
+    };
+
     WorldSnapshot formationWorld;
     std::vector<FormationTarget> formationTargets;
     const UAVSnapshot* leader = nullptr;
@@ -483,8 +555,7 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
     // counted in the group, but remains in the collision-avoidance world.
     if (world.formation != FormationType::None) {
         if (replanner_) {
-            std::vector<int> excluded;
-            excluded.reserve(releasedIndividualGoals_.size());
+            std::vector<int> excluded = waitingUavIds_;
             for (const FormationGoal& member : releasedIndividualGoals_)
                 excluded.push_back(member.id);
             formationWorld.uavs = selectSharedFormationMembers(world, excluded);
@@ -492,7 +563,8 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
             // Unconfigured service tests and interactive steering preserve
             // the existing behavior, without forcing mission assumptions.
             for (const auto& uav : world.uavs) {
-                if (canReceiveSteering(uav) && !uav.relayAssignedUavId.has_value())
+                if (canReceiveSteering(uav) && !uav.relayAssignedUavId.has_value() &&
+                    !isWaiting(uav.id))
                     formationWorld.uavs.push_back(uav);
             }
         }
@@ -628,7 +700,6 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
     // no UAV assumes another will keep a velocity it is about to change.
     std::vector<SteeringIntent> intents;
     std::vector<int> formationIds;
-    waitingUavIds_.clear();
     for (const auto& uav : world.uavs) {
         if (!canReceiveSteering(uav) || uav.plannedPath.empty()) {
             continue;
@@ -644,6 +715,7 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
             // Preserve the route direction; only constrain the leader's cruise pace.
             intent.preferredVelocity = toWaypoint.normalized() * formationCruiseSpeed;
             intent.alwaysCommand = true;
+            intent.paced = true;
         } else if (leader && uav.id != leader->id && !uav.relayAssignedUavId.has_value()) {
             const auto target = std::find_if(
                 formationTargets.begin(),
@@ -663,25 +735,18 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
                     !entersThreat(world, uav.position, slot)) {
                     intent.preferredVelocity = limitSpeed(slideAroundThreats(
                         world, uav.position,
-                        slotVelocity + (slot - uav.position) * formationGain), uav.maxSpeed);
+                        slotVelocity + passMembers(world, formationWorld, uav.id, uav.position,
+                            (slot - uav.position) * formationGain)), uav.maxSpeed);
                     intent.alwaysCommand = true;
                     formationIds.push_back(uav.id);
                 }
             }
         }
 
-        // Another mission ended on this target and is still hovering there.
-        // Wait outside instead of circling a point that cannot be reached.
-        const bool occupied = std::any_of(world.uavs.begin(), world.uavs.end(),
-            [&uav](const UAVSnapshot& other) {
-                return other.id != uav.id && other.flightMode == FlightMode::Completed &&
-                       !isLanded(other) && other.position.distanceTo(uav.target) <= holdSeparation;
-            });
-        if (occupied && uav.position.distanceTo(uav.target) <= holdRadius) {
+        if (isWaiting(uav.id)) {
             intent.preferredVelocity = {};
             intent.holding = true;
             intent.alwaysCommand = true;
-            waitingUavIds_.push_back(uav.id);
         }
 
         // Boids remains secondary to collision avoidance.
@@ -695,7 +760,7 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
     for (const auto& command : commands) {
         if (!command.avoidanceActive &&
             std::find(formationIds.begin(), formationIds.end(), command.uavId) != formationIds.end() &&
-            std::find(waitingUavIds_.begin(), waitingUavIds_.end(), command.uavId) == waitingUavIds_.end())
+            !isWaiting(command.uavId))
             activeFormationFollowers.push_back(command.uavId);
     }
     std::sort(activeFormationFollowers.begin(), activeFormationFollowers.end());
@@ -706,6 +771,7 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
         for (const int id : activeFormationFollowers)
             lastFormationStatus_.members.push_back(id);
         lastFormationStatus_.reason = "Active shared-route formation";
+        lastFormationStatus_.axisHeadingRad = formationHeading_;
     } else if (useFormation) {
         lastFormationStatus_.reason = "No unobstructed follower formation command";
     }

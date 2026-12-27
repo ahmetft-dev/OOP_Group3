@@ -126,3 +126,21 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(relay_report_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
 endif()
 add_test(NAME NavigationRelayReportTest COMMAND relay_report_test)
+
+add_executable(shared_target_test SharedTargetTest.cpp)
+target_link_libraries(shared_target_test PRIVATE aerogrid_navigation_runtime aerogrid_io)
+target_compile_definitions(shared_target_test PRIVATE
+  AEROGRID_SCENARIO_DIR="${PROJECT_SOURCE_DIR}/data/scenarios")
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(shared_target_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME NavigationSharedTargetTest COMMAND shared_target_test)
+
+add_executable(formation_no_fly_test FormationNoFlyTest.cpp)
+target_link_libraries(formation_no_fly_test PRIVATE aerogrid_navigation_runtime aerogrid_io)
+target_compile_definitions(formation_no_fly_test PRIVATE
+  AEROGRID_CIRCLE_SCENARIO_PATH="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/shared_circle_5uav.json")
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(formation_no_fly_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME NavigationFormationNoFlyTest COMMAND formation_no_fly_test)

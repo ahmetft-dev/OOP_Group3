@@ -85,6 +85,10 @@ int main() {
         check(isCancel(coordinator.assignTargets(world)), "Released once the direct link works");
         world.uavs[1].position = {129.0, 60.0};
         check(coordinator.assignTargets(world).empty(), "No release at the very edge of range");
+        world.uavs[1].flightMode = FlightMode::Completed;
+        check(isCancel(coordinator.assignTargets(world)),
+              "A target that stays put needs no range margin");
+        world.uavs[1].flightMode = FlightMode::Idle;
         world.base.commRange = 75.0;
         world.uavs[1].commRange = 85.0;
 

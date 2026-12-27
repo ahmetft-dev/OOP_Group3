@@ -20,6 +20,8 @@ struct FormationStatus {
     FormationType applied = FormationType::None;
     std::vector<int> members;
     std::string reason;
+    // Axis the slots are built on; differs from the leader heading in turns.
+    std::optional<double> axisHeadingRad;
 };
 
 class NavigationService {
@@ -35,7 +37,8 @@ public:
     std::vector<RelayAssignment> assignRelayTargets(const WorldSnapshot& world);
     RelayReport relayReport(const WorldSnapshot& world) const { return relay_.report(world); }
     const FormationStatus& lastFormationStatus() const noexcept { return lastFormationStatus_; }
-    // UAVs hovering because another finished mission occupies their target.
+    // UAVs hovering because another finished mission occupies their target:
+    // next to it, or unable to get any closer for a while.
     const std::vector<int>& waitingUavIds() const noexcept { return waitingUavIds_; }
 
 private:
@@ -59,6 +62,15 @@ private:
     std::vector<FormationGoal> releasedIndividualGoals_;
     FormationStatus lastFormationStatus_;
     std::vector<int> waitingUavIds_;
+    // Best approach so far of each UAV heading for an occupied target.
+    struct Approach {
+        int id;
+        Vec2 target;
+        double best;
+        double stalledSeconds;
+    };
+    std::vector<Approach> approaches_;
+    void updateWaiting(const WorldSnapshot& world, double dt);
     double formationTurnRate_ = 0.0;  // current turn rate of the formation axis
     CommNetworkGraph communications_;
     RelayCoordinator relay_;

@@ -16,6 +16,9 @@ struct SteeringIntent {
     bool holding = false;
     // Optional separation/cohesion suggestion used only while avoiding.
     Vec2 adjustment;
+    // The preferred speed is a deliberate pace (formation leader): going
+    // faster than it earns nothing, so avoidance does not run ahead.
+    bool paced = false;
 };
 
 class CollisionAvoidance {

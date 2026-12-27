@@ -185,11 +185,14 @@ std::vector<RelayAssignment> RelayCoordinator::assignTargets(const WorldSnapshot
         }
 
         // Would anyone lose the link if this relay stopped serving?
+        // A finished target stays where it is, so its link cannot flicker.
+        const double margin = world.uavs[i].flightMode == FlightMode::Completed
+            ? 1.0 : releaseRangeFactor;
         WorldSnapshot without = world;
         for (auto& uav : without.uavs) {
-            uav.commRange *= releaseRangeFactor;
+            uav.commRange *= margin;
         }
-        without.base.commRange *= releaseRangeFactor;
+        without.base.commRange *= margin;
         without.uavs[j].commRange = 0.0;
         const auto released = network.analyzeConnections(without);
         bool needed = released[i].status == CommStatus::Disconnected;
