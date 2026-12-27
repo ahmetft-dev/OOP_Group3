@@ -1,6 +1,7 @@
 // A no-fly disc appears ahead of a five-UAV formation: missions must still end.
 #include "navigation/NavigationRuntime.h"
 #include "io/ScenarioLoader.h"
+#include "../../src/navigation/ZoneGeometry.h"
 
 #include <algorithm>
 #include <array>
@@ -22,6 +23,7 @@ bool run(FormationType formation) {
     int phase = 0;
     double closest = std::numeric_limits<double>::infinity();
     bool insideZone = false;
+    bool oneRevision = true;
     double finishedAt = -1.0;
     // 120 s is the improvement target. Debug V needs about 122 s, so the
     // regression limit is 125 s (about 145 s before the pacing fix).
@@ -37,6 +39,17 @@ bool run(FormationType formation) {
         }
         runtime.step(0.05);
         const auto world = runtime.getSnapshot();
+        if (index >= 60) {
+            oneRevision = oneRevision && world.mapRevision == 1;
+            // No planned segment may cross the zone.
+            for (const auto& uav : world.uavs) {
+                Vec2 from = uav.position;
+                for (const Vec2 to : uav.plannedPath) {
+                    insideZone = insideZone || segmentHitsZone(from, to, zone);
+                    from = to;
+                }
+            }
+        }
         for (std::size_t i = 0; i < world.uavs.size(); ++i) {
             if (index >= 60 && world.uavs[i].position.distanceTo(zone.position) < zone.radius)
                 insideZone = true;
@@ -54,7 +67,7 @@ bool run(FormationType formation) {
               << "/5 min=" << closest << " insideZone=" << insideZone
               << " finishedAt=" << finishedAt << " 120s target "
               << (finishedAt >= 0.0 && finishedAt <= 120.0 ? "MET" : "NOT MET") << '\n';
-    return completed == 5 && closest >= 20.0 && !insideZone;
+    return completed == 5 && closest >= 20.0 && !insideZone && oneRevision;
 }
 
 } // namespace

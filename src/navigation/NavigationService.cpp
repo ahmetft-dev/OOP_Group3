@@ -1,4 +1,5 @@
 #include "navigation/NavigationService.h"
+#include "ZoneGeometry.h"
 
 #include <algorithm>
 #include <cmath>
@@ -9,16 +10,16 @@
 
 namespace {
 
-constexpr double formationGain = 0.6;
+constexpr double formationGain = 1.0;
 // The leader slows as the worst slot error grows, which leaves followers the
 // speed reserve to close it. It never stops outright.
-constexpr double leaderCrawlShare = 0.15;
+constexpr double leaderCrawlShare = 0.3;
 constexpr double settledError = 4.0;      // no extra slowdown below this
 constexpr double slowdownRange = 16.0;    // error span from cruise to crawl
 constexpr double axisHoldError = 20.0;    // wait for followers before turning on
 constexpr double slotSpeedShare = 0.8;    // follower speed usable by a turning slot
 constexpr double axisLookahead = 40.0;
-constexpr double passingDistance = 55.0;  // start going round a member this close
+constexpr double passingDistance = 35.0;  // start going round a member this close
 constexpr double passingAngle = 1.2;      // radians, the same side for everyone
 constexpr double axisAcceleration = 0.6;  // radians / second^2, no velocity jumps
 constexpr double pacedRange = 260.0;      // farther members are still gathering
@@ -84,52 +85,6 @@ bool canReceiveSteering(const UAVSnapshot& uav) {
            uav.flightMode != FlightMode::Completed;
 }
 
-bool intersectsZone(Vec2 start, Vec2 end, const ZoneSpec& zone) {
-    const Vec2 delta = end - start;
-
-    if (zone.shape == ZoneShape::Circle) {
-        const double squared = delta.x * delta.x + delta.y * delta.y;
-
-        if (squared <= 1e-12) {
-            return start.distanceTo(zone.position) <= zone.radius;
-        }
-
-        const Vec2 offset = zone.position - start;
-        const double projection = (offset.x * delta.x + offset.y * delta.y) / squared;
-        const double t = std::clamp(projection, 0.0, 1.0);
-        const Vec2 closest = start + delta * t;
-
-        return closest.distanceTo(zone.position) <= zone.radius;
-    }
-
-    if (zone.shape == ZoneShape::Rectangle) {
-        double enter = 0.0;
-        double leave = 1.0;
-
-        const auto overlapsAxis = [&enter, &leave](double p, double d, double low, double high) {
-            if (std::abs(d) < 1e-12) {
-                return p >= low && p <= high;
-            }
-
-            double first = (low - p) / d;
-            double second = (high - p) / d;
-
-            if (first > second) {
-                std::swap(first, second);
-            }
-
-            enter = std::max(enter, first);
-            leave = std::min(leave, second);
-            return enter <= leave;
-        };
-
-        return overlapsAxis(start.x, delta.x, zone.position.x, zone.position.x + zone.width) &&
-               overlapsAxis(start.y, delta.y, zone.position.y, zone.position.y + zone.height);
-    }
-
-    return true;
-}
-
 bool hasClearSegment(const WorldSnapshot& world, Vec2 start, Vec2 goal) {
     if (!std::isfinite(goal.x) || !std::isfinite(goal.y) ||
         goal.x < 0.0 || goal.y < 0.0 ||
@@ -138,13 +93,13 @@ bool hasClearSegment(const WorldSnapshot& world, Vec2 start, Vec2 goal) {
     }
 
     for (const auto& zone : world.obstacles) {
-        if (intersectsZone(start, goal, zone)) {
+        if (segmentHitsZone(start, goal, zone)) {
             return false;
         }
     }
 
     for (const auto& zone : world.noFlyZones) {
-        if (intersectsZone(start, goal, zone)) {
+        if (segmentHitsZone(start, goal, zone)) {
             return false;
         }
     }
@@ -157,7 +112,7 @@ bool hasClearSegment(const WorldSnapshot& world, Vec2 start, Vec2 goal) {
 bool entersThreat(const WorldSnapshot& world, Vec2 start, Vec2 end) {
     return std::any_of(world.threats.begin(), world.threats.end(), [&](const ThreatZone& threat) {
         if (start.distanceTo(threat.center) <= threat.radius) return false;
-        return intersectsZone(start, end,
+        return segmentHitsZone(start, end,
             {"", ZoneShape::Circle, threat.center, 0.0, 0.0, threat.radius});
     });
 }
@@ -352,6 +307,7 @@ void NavigationService::configureFromScenario(const Scenario& scenario) {
     previousActiveFormationGoals_.clear();
     releasedIndividualGoals_.clear();
     waitingUavIds_.clear();
+    waitingReasons_.clear();
     approaches_.clear();
     collision_.reset();
     for (const auto& spec : scenario.uavs) {
@@ -433,16 +389,17 @@ void NavigationService::onMapChanged(const MapChange& change) {
 // as soon as the target is freed or the mission changes.
 void NavigationService::updateWaiting(const WorldSnapshot& world, double dt) {
     waitingUavIds_.clear();
+    waitingReasons_.clear();
     std::vector<Approach> next;
     for (const auto& uav : world.uavs) {
         if (!canReceiveSteering(uav) || uav.plannedPath.empty()) continue;
         // Another mission ended on this target and is still hovering there.
-        const bool occupied = std::any_of(world.uavs.begin(), world.uavs.end(),
+        const auto occupant = std::find_if(world.uavs.begin(), world.uavs.end(),
             [&uav](const UAVSnapshot& other) {
                 return other.id != uav.id && other.flightMode == FlightMode::Completed &&
                        !isLanded(other) && other.position.distanceTo(uav.target) <= holdSeparation;
             });
-        if (!occupied) continue;
+        if (occupant == world.uavs.end()) continue;
         const double distance = uav.position.distanceTo(uav.target);
         Approach approach{uav.id, uav.target, distance, 0.0};
         const auto known = std::find_if(approaches_.begin(), approaches_.end(),
@@ -459,8 +416,10 @@ void NavigationService::updateWaiting(const WorldSnapshot& world, double dt) {
             }
         }
         if (distance <= holdRadius ||
-            (distance <= queueRange && approach.stalledSeconds >= queuePatience))
+            (distance <= queueRange && approach.stalledSeconds >= queuePatience)) {
             waitingUavIds_.push_back(uav.id);
+            waitingReasons_.push_back({uav.id, occupant->id});
+        }
         next.push_back(approach);
     }
     approaches_ = std::move(next);
@@ -612,8 +571,8 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
             }
 
             const double desiredHeading = std::atan2(direction.y, direction.x);
-            if (!formationHeading_ || formationLeaderId_ != leaderId ||
-                previousFormation_ != world.formation) {
+            if (!formationHeading_ || previousFormation_ != world.formation ||
+                (formationLeaderId_ != leaderId && world.formation != FormationType::Circle)) {
                 formationHeading_ = desiredHeading;
                 formationTurnRate_ = 0.0;
             } else {
@@ -638,7 +597,12 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
                 }
                 const double feasibleRate = radius > 0.0
                     ? slotSpeedShare * slowest / radius : formationSlewRate;
-                const double rate = lag > axisHoldError ? 0.0 : std::min(formationSlewRate, feasibleRate);
+                // A circle looks the same from every side: it only translates with
+                // the leader, so no member has to swing around at a corner. A V
+                // points along the route and therefore turns.
+                const double rate =
+                    lag > axisHoldError
+                        ? 0.0 : std::min(formationSlewRate, feasibleRate);
                 // Ramp the turn in and out so slot velocities stay continuous.
                 const double wanted = std::copysign(std::min(rate,
                     std::sqrt(2.0 * axisAcceleration * std::abs(difference))), difference);
@@ -662,10 +626,15 @@ std::vector<SteeringCommand> NavigationService::computeSteering(const WorldSnaps
     }
 
     if (!useFormation || formationTargets.empty()) {
-        formationHeading_.reset();
         formationTurnRate_ = 0.0;
-        formationLeaderId_ = -1;
-        previousFormation_ = FormationType::None;
+        // A circle keeps its orientation through a short break (new missions,
+        // replanning): choosing a new one would swing every slot at once.
+        if (world.formation != FormationType::Circle ||
+            previousFormation_ != FormationType::Circle) {
+            formationHeading_.reset();
+            formationLeaderId_ = -1;
+            previousFormation_ = FormationType::None;
+        }
     }
 
     // A faster leader must not outrun the slowest eligible formation member.

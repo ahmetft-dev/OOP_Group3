@@ -162,10 +162,8 @@ bool runModeSwitches(bool report) {
     std::cout << "switch worst=" << worst << " settledAt=" << settledAt << " min=" << closest
               << " completed=" << completed << "/5 accepted=" << accepted
               << " regrouped=" << regrouped << " reformedAt20s=" << reformed << '\n';
-    // Open target, reported and not asserted: the corner starts about 3 s after
-    // the group rejoins, so five members within 15 units at 34 s is not reached.
     std::cout << "34 s switch target " << (accepted ? "MET" : "NOT MET") << '\n';
-    return reformed && settledAt > 0.0 && !regrouped && closest >= 20.0 && completed == 5;
+    return accepted && reformed && settledAt > 0.0 && !regrouped && closest >= 20.0 && completed == 5;
 }
 
 } // namespace

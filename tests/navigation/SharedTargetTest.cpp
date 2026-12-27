@@ -55,6 +55,11 @@ void testExplainedWaitingAndRelease() {
     }
     const auto waiting = runtime.waitingUavIds();
     const auto status = runtime.formationStatus();
+    const auto reasons = runtime.waitingReasons();
+    check(reasons.size() == waiting.size(), "Every waiting UAV needs a reason");
+    for (std::size_t i = 0; i < reasons.size(); ++i)
+        check(reasons[i].uavId == waiting[i] && reasons[i].occupiedByUavId != waiting[i],
+              "Waiting reason does not match the waiting list");
     for (std::size_t i = 0; i < previous.uavs.size(); ++i) {
         const auto& uav = previous.uavs[i];
         if (uav.flightMode == FlightMode::Completed) continue;

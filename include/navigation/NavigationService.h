@@ -15,6 +15,12 @@
 
 // The selected mode can differ from the actual flight control mode.
 // GUI can display this read-only status without parsing steering commands.
+// Why a UAV is waiting: the finished UAV hovering on its target.
+struct WaitingReason {
+    int uavId = 0;
+    int occupiedByUavId = 0;
+};
+
 struct FormationStatus {
     FormationType selected = FormationType::None;
     FormationType applied = FormationType::None;
@@ -40,6 +46,8 @@ public:
     // UAVs hovering because another finished mission occupies their target:
     // next to it, or unable to get any closer for a while.
     const std::vector<int>& waitingUavIds() const noexcept { return waitingUavIds_; }
+    // Same entries and order as waitingUavIds(), with the occupying UAV.
+    const std::vector<WaitingReason>& waitingReasons() const noexcept { return waitingReasons_; }
 
 private:
     std::unique_ptr<DynamicReplanner> replanner_;
@@ -62,6 +70,7 @@ private:
     std::vector<FormationGoal> releasedIndividualGoals_;
     FormationStatus lastFormationStatus_;
     std::vector<int> waitingUavIds_;
+    std::vector<WaitingReason> waitingReasons_;
     // Best approach so far of each UAV heading for an occupied target.
     struct Approach {
         int id;
