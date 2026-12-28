@@ -1,5 +1,5 @@
 // UAVGraphicsItem.cpp
-#include "..\..\include\gui\UAVGraphicsItem.h"
+#include "gui/UAVGraphicsItem.h"
 #include <QPainter>
 #include <QtMath>
 
@@ -12,39 +12,57 @@ UAVGraphicsItem::UAVGraphicsItem(int id, QGraphicsItem* parent)
 }
 
 void UAVGraphicsItem::updateFromSnapshot(const GuiUAVSnapshot& s) {
+    if (snapshot_.landedAtBase != s.landedAtBase) {
+        prepareGeometryChange();
+    }
     snapshot_ = s;
     setPos(s.position);
     setRotation(qRadiansToDegrees(s.headingRad));
 
     auto modeStr = [](GuiFlightMode m) {
         switch (m) {
-            case GuiFlightMode::Moving: return "Moving";
-            case GuiFlightMode::Evading: return "Evading";
-            case GuiFlightMode::ReturningHome: return "Returning Home";
-            case GuiFlightMode::Emergency: return "Emergency";
+            case GuiFlightMode::Idle:           return "Idle";
+            case GuiFlightMode::FollowingRoute: return "Following Route";
+            case GuiFlightMode::Evading:        return "Evading";
+            case GuiFlightMode::ReturningHome:  return "Returning Home";
+            case GuiFlightMode::Completed:      return "Completed";
+            case GuiFlightMode::Emergency:      return "Emergency";
         }
-        return "";
+        return "Unknown";
     };
     auto commStr = [](GuiCommStatus c) {
         switch (c) {
-            case GuiCommStatus::Connected: return "Connected";
-            case GuiCommStatus::Relayed: return "Relayed";
+            case GuiCommStatus::Connected:    return "Connected";
+            case GuiCommStatus::Relayed:      return "Relayed";
             case GuiCommStatus::Disconnected: return "Disconnected";
         }
         return "";
     };
 
-    setToolTip(QString("UAV #%1\nSpeed: %2 m/s\nAlt: %3 m\nBattery: %4%\nMode: %5\nComm: %6")
+    const QString altText = s.landedAtBase
+        ? QStringLiteral("İrtifa: 0 m (Landed at base)")
+        : (s.altitudeIsEstimated
+               ? QString("Görsel İrtifa: %1 m").arg(s.altitude, 0, 'f', 0)
+               : QString("İrtifa: %1 m").arg(s.altitude, 0, 'f', 0));
+
+    const QString modeText = s.landedAtBase
+        ? QStringLiteral("Landed at base")
+        : QString::fromUtf8(modeStr(s.mode));
+
+    setToolTip(QString("UAV #%1\nSpeed: %2 m/s\n%3\nBattery: %4%\nMode: %5\nComm: %6")
                    .arg(s.id)
                    .arg(s.speed, 0, 'f', 1)
-                   .arg(s.altitude, 0, 'f', 0)
+                   .arg(altText)
                    .arg(s.battery, 0, 'f', 1)
-                   .arg(modeStr(s.mode))
-                   .arg(commStr(s.comm)));
+                   .arg(modeText)
+                   .arg(QString::fromUtf8(commStr(s.comm))));
     update();
 }
 
 QRectF UAVGraphicsItem::boundingRect() const {
+    if (snapshot_.landedAtBase) {
+        return QRectF(-68, -68, 136, 136);
+    }
     return QRectF(-22, -22, 44, 44);
 }
 
@@ -63,7 +81,8 @@ void UAVGraphicsItem::paint(QPainter* painter, const QStyleOptionGraphicsItem*, 
     if (snapshot_.type == GuiUAVType::Cargo) bodyColor = QColor(250, 204, 21); // Sarı
     else if (snapshot_.type == GuiUAVType::Relay) bodyColor = QColor(168, 85, 247); // Mor
 
-    if (snapshot_.mode == GuiFlightMode::Emergency) bodyColor = QColor(239, 68, 68);
+    if (snapshot_.landedAtBase) bodyColor = QColor(148, 163, 184); // Üsse inmiş
+    else if (snapshot_.mode == GuiFlightMode::Emergency) bodyColor = QColor(239, 68, 68);
 
     painter->setPen(QPen(Qt::white, 1.5));
     painter->setBrush(bodyColor);
@@ -95,11 +114,16 @@ void UAVGraphicsItem::paint(QPainter* painter, const QStyleOptionGraphicsItem*, 
         painter->drawLine(15, -14, 8, -7);
     }
 
-    // ID etiketi (dönüşten etkilenmemesi için ters döndürülür)
+    // ID ve iniş etiketi (dönüşten etkilenmemesi için ters döndürülür)
     painter->save();
     painter->rotate(-rotation());
     painter->setPen(Qt::white);
     painter->setFont(QFont("Consolas", 8, QFont::Bold));
     painter->drawText(QRectF(-15, 12, 30, 12), Qt::AlignCenter, QString("U%1").arg(snapshot_.id));
+    if (snapshot_.landedAtBase) {
+        painter->setPen(QColor(134, 239, 172));
+        painter->setFont(QFont("Consolas", 7, QFont::Bold));
+        painter->drawText(QRectF(-56, 24, 112, 12), Qt::AlignCenter, QStringLiteral("Landed at base"));
+    }
     painter->restore();
 }

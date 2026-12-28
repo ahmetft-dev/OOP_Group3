@@ -1,17 +1,34 @@
 #pragma once
+
 #include <QPointF>
 #include <QRectF>
 #include <QString>
 #include <QVector>
 #include <cmath>
+#include <cstddef>
+#include <optional>
 
 enum class ZoneShapeType { Circle, Rectangle };
 enum class GuiUAVType { Recon, Cargo, Relay };
-enum class GuiFlightMode { Moving, Evading, ReturningHome, Emergency };
+enum class GuiFlightMode {
+    Idle,
+    FollowingRoute,
+    Evading,
+    ReturningHome,
+    Completed,
+    Emergency
+};
 enum class GuiCommStatus { Connected, Relayed, Disconnected };
 enum class ZoneType { Radar, NoFly };
-enum class InteractionMode { Select, SetWaypoint, AddRadar, AddNoFly, Pan };
-
+enum class InteractionMode {
+    Select,
+    SetWaypoint,
+    AddRadar,
+    AddNoFly,
+    AddObstacleCircle,
+    AddObstacleRect,
+    Pan
+};
 
 struct ZoneSnapshot {
     int id = 0;
@@ -20,6 +37,34 @@ struct ZoneSnapshot {
     QPointF center;
     double radius = 50.0;
     QRectF rect;
+    QString sourceId;
+    double cost = 0.0;
+};
+
+struct GuiFormationStatus {
+    QString selected = QStringLiteral("None");
+    QString applied = QStringLiteral("None");
+    QVector<int> members;
+    QString reason;
+};
+
+struct GuiRelayRole {
+    int relayUavId = 0;
+    bool hasAssignedUav = false;
+    int assignedUavId = -1;
+    bool roleArrived = false;
+    bool providingService = false;
+    bool missionCompleted = false;
+};
+
+struct GuiUnservedUav {
+    int uavId = 0;
+    QString reason;
+};
+
+struct GuiRelayReport {
+    QVector<GuiRelayRole> relays;
+    QVector<GuiUnservedUav> unserved;
 };
 
 struct GuiUAVSnapshot {
@@ -28,20 +73,40 @@ struct GuiUAVSnapshot {
     QPointF position;
     double headingRad = 0.0;
     double speed = 0.0;
-    double altitude = 100.0;
+    double altitude = 0.0;
+    bool altitudeIsEstimated = false;
     double battery = 100.0;
-    GuiFlightMode mode = GuiFlightMode::Moving;
-    GuiCommStatus comm = GuiCommStatus::Connected;
+    GuiFlightMode mode = GuiFlightMode::Idle;
+    GuiCommStatus comm = GuiCommStatus::Disconnected;
     double commRange = 0.0;
     QVector<QPointF> plannedPath;
+    QPointF target;
+    bool hasRelayAssignment = false;
+    int relayAssignedUavId = -1;
+    bool hasCargoInfo = false;
+    bool cargoDelivered = false;
+    bool hasPatrolIndex = false;
+    int patrolWaypointIndex = -1;
+    QString routeIssue;
+    QString emergencyReason;
+    bool landedAtBase = false;
 };
 
 struct ObstacleSnapshot {
     int id = 0;
     QRectF rect;
+    ZoneShapeType shape = ZoneShapeType::Rectangle;
+    QPointF center;
+    double radius = 0.0;
+    QString sourceId;
 };
 
 struct GuiWorldSnapshot {
+    GuiFormationStatus formationStatus;
+    bool hasFormationStatus = false;
+    GuiRelayReport relayReport;
+    bool hasRelayReport = false;
+    QVector<int> waitingUavIds;
     double width = 800.0;
     double height = 600.0;
     double simTime = 0.0;
@@ -52,7 +117,6 @@ struct GuiWorldSnapshot {
     double baseCommRange = 0.0;
 };
 
-// Üye 1'in sağlayacağı motor için arayüz sözleşmesi
 class ISimulationEngine {
 public:
     virtual ~ISimulationEngine() = default;
@@ -66,20 +130,32 @@ public:
     virtual void setTarget(int uavId, const QPointF& point) = 0;
     virtual void addThreat(const ZoneSnapshot& zone) = 0;
     virtual void addNoFlyZone(const ZoneSnapshot& zone) = 0;
+    virtual void addObstacle(const ObstacleSnapshot& obs) { (void)obs; }
     virtual void setFormation(const QString& formation) = 0;
     virtual bool loadScenario(const QString& filePath, QString& errorOut) = 0;
 
-        
+    virtual QString lastError() const { return {}; }
+    virtual bool lastCommandSucceeded() const { return true; }
+    virtual void clearLastError() {}
+
+    virtual std::size_t currentReplayIndex() const { return 0; }
     virtual std::size_t replayFrameCount() const { return 0; }
     virtual bool enterReplayMode() { return false; }
     virtual void exitReplayMode() {}
     virtual bool isInReplayMode() const { return false; }
     virtual bool seekReplay(std::size_t frameIndex) { (void)frameIndex; return false; }
+    virtual void playReplay() {}
+    virtual void pauseReplay() {}
+    virtual bool isReplayPlaying() const { return false; }
+    virtual bool stepReplayForward() { return false; }
+    virtual bool stepReplayBackward() { return false; }
+    virtual bool advanceReplayByElapsed(double elapsedRealSec) { (void)elapsedRealSec; return false; }
+    virtual void setReplaySpeed(double speed) { (void)speed; }
+    virtual double replaySpeed() const { return 1.0; }
+    virtual std::optional<double> replayFrameTimeSec(std::size_t index) const { (void)index; return std::nullopt; }
     virtual std::optional<GuiWorldSnapshot> currentReplaySnapshot() const { return std::nullopt; }
-
 };
 
-// Bağımsız GUI testi için 6 İHA'lı Mock Motor
 class MockSimulationEngine : public ISimulationEngine {
 public:
     MockSimulationEngine() { reset(); }
@@ -95,7 +171,6 @@ public:
         world_.width = 800.0;
         world_.height = 600.0;
         world_.simTime = 0.0;
-        
 
         world_.obstacles.push_back({1, QRectF(320, 220, 80, 50)});
         world_.zones.push_back(ZoneSnapshot{1, ZoneType::Radar, ZoneShapeType::Circle, QPointF(550, 200), 90.0, QRectF()});
@@ -116,7 +191,7 @@ public:
             u.speed = 35.0 + i * 4.0;
             u.altitude = 120.0 + i * 20.0;
             u.battery = (i == 3) ? 18.0 : (95.0 - i * 8.0);
-            u.mode = (i == 3) ? GuiFlightMode::ReturningHome : GuiFlightMode::Moving;
+            u.mode = (i == 3) ? GuiFlightMode::ReturningHome : GuiFlightMode::FollowingRoute;
             u.comm = (i == 5) ? GuiCommStatus::Disconnected : (i == 4 ? GuiCommStatus::Relayed : GuiCommStatus::Connected);
             u.commRange = (types[i] == GuiUAVType::Relay) ? 260.0 : 200.0;
             u.plannedPath = { u.position, QPointF(680.0, 80.0 + i * 80.0) };
@@ -168,6 +243,12 @@ public:
         z.id = nextZoneId_++;
         z.type = ZoneType::NoFly;
         world_.zones.push_back(z);
+    }
+
+    void addObstacle(const ObstacleSnapshot& obs) override {
+        ObstacleSnapshot o = obs;
+        o.id = nextZoneId_++;
+        world_.obstacles.push_back(o);
     }
 
     void setFormation(const QString&) override {}

@@ -1,14 +1,40 @@
-// TacticalMapScene.cpp
-#include "..\..\include\gui\TacticalMapScene.h"
-#include <QPainter>
+#include "gui/TacticalMapScene.h"
+
 #include <QGraphicsSceneMouseEvent>
+#include <QKeyEvent>
+#include <QLineF>
+#include <QPainter>
 #include <QSet>
+#include <algorithm>
 
 TacticalMapScene::TacticalMapScene(QObject* parent) : QGraphicsScene(parent) {
     setSceneRect(0, 0, 800, 600);
 }
 
+bool TacticalMapScene::isPointStrictlyInsideMap(const QPointF& pt) const {
+    const QRectF sr = sceneRect();
+    return pt.x() >= sr.left() && pt.x() < sr.right() &&
+           pt.y() >= sr.top() && pt.y() < sr.bottom();
+}
+
+void TacticalMapScene::cancelDrawingPreview() {
+    drawingObstacle_ = false;
+    if (previewRectItem_) {
+        removeItem(previewRectItem_);
+        delete previewRectItem_;
+        previewRectItem_ = nullptr;
+    }
+    if (previewCircleItem_) {
+        removeItem(previewCircleItem_);
+        delete previewCircleItem_;
+        previewCircleItem_ = nullptr;
+    }
+}
+
 void TacticalMapScene::setInteractionMode(InteractionMode mode) {
+    if (mode_ != mode) {
+        cancelDrawingPreview();
+    }
     mode_ = mode;
 }
 
@@ -19,6 +45,7 @@ void TacticalMapScene::setSelectedUavId(int uavId) {
     }
     updatePathVisibility();
 }
+
 void TacticalMapScene::updatePathVisibility() {
     for (auto it = pathItems_.begin(); it != pathItems_.end(); ++it) {
         const bool vis = showPaths_ && (!showSelectedPathOnly_ || it.key() == selectedUavId_);
@@ -55,6 +82,7 @@ void TacticalMapScene::setShowGrid(bool visible) {
     showGrid_ = visible;
     invalidate(sceneRect(), QGraphicsScene::BackgroundLayer);
 }
+
 void TacticalMapScene::updateBaseGraphics(const GuiWorldSnapshot& snapshot) {
     hasBase_ = snapshot.baseCommRange > 0.0;
 
@@ -85,7 +113,6 @@ void TacticalMapScene::updateBaseGraphics(const GuiWorldSnapshot& snapshot) {
     baseRangeItem_->setVisible(hasBase_ && showBaseRange_);
     baseMarkerItem_->setVisible(hasBase_);
     baseLabelItem_->setVisible(hasBase_);
-if (!hasBase_) return;
     if (!hasBase_) return;
 
     const QPointF c = snapshot.basePosition;
@@ -96,43 +123,73 @@ if (!hasBase_) return;
 }
 
 void TacticalMapScene::renderWorld(const GuiWorldSnapshot& s) {
-    
     if (sceneRect().width() != s.width || sceneRect().height() != s.height) {
         setSceneRect(0, 0, s.width, s.height);
     }
     updateBaseGraphics(s);
 
     // 1. Obstacles (Z=10)
-    QSet<int> activeObs;
+    QSet<QString> activeObs;
     for (const auto& obs : s.obstacles) {
-        activeObs.insert(obs.id);
-        if (!obstacleItems_.contains(obs.id)) {
-            auto* item = addRect(obs.rect, QPen(Qt::gray), QBrush(QColor(71, 85, 105)));
+        const QString key = obs.sourceId.isEmpty()
+            ? QStringLiteral("obs#%1").arg(obs.id)
+            : obs.sourceId;
+        activeObs.insert(key);
+
+        if (obstacleItems_.contains(key) && obstacleItems_[key].shape != obs.shape) {
+            removeItem(obstacleItems_[key].item);
+            delete obstacleItems_[key].item;
+            obstacleItems_.remove(key);
+        }
+
+        const QRectF circleBounds(
+            obs.center.x() - obs.radius,
+            obs.center.y() - obs.radius,
+            2.0 * obs.radius,
+            2.0 * obs.radius
+        );
+
+        if (!obstacleItems_.contains(key)) {
+            QAbstractGraphicsShapeItem* item = nullptr;
+            if (obs.shape == ZoneShapeType::Circle) {
+                item = addEllipse(circleBounds, QPen(Qt::gray), QBrush(QColor(71, 85, 105)));
+            } else {
+                item = addRect(obs.rect, QPen(Qt::gray), QBrush(QColor(71, 85, 105)));
+            }
             item->setZValue(10);
-            obstacleItems_.insert(obs.id, item);
+            item->setAcceptedMouseButtons(Qt::NoButton);
+            obstacleItems_.insert(key, {obs.shape, item});
         } else {
-            obstacleItems_[obs.id]->setRect(obs.rect);
+            if (obs.shape == ZoneShapeType::Circle) {
+                static_cast<QGraphicsEllipseItem*>(obstacleItems_[key].item)->setRect(circleBounds);
+            } else {
+                static_cast<QGraphicsRectItem*>(obstacleItems_[key].item)->setRect(obs.rect);
+            }
         }
     }
     for (auto it = obstacleItems_.begin(); it != obstacleItems_.end();) {
         if (!activeObs.contains(it.key())) {
-            removeItem(it.value());
-            delete it.value();
+            removeItem(it.value().item);
+            delete it.value().item;
             it = obstacleItems_.erase(it);
         } else ++it;
     }
 
     // 2. Zones (Z=20 / 30)
-    QSet<int> activeZones;
+    QSet<QString> activeZones;
     for (const auto& z : s.zones) {
-        activeZones.insert(z.id);
-        if (!zoneItems_.contains(z.id)) {
+        const QString key = z.sourceId.isEmpty()
+            ? QStringLiteral("zone#%1").arg(z.id)
+            : z.sourceId;
+        activeZones.insert(key);
+        if (!zoneItems_.contains(key)) {
             auto* item = new ThreatZoneItem(z);
             addItem(item);
             item->setVisible(showThreatZones_);
-            zoneItems_.insert(z.id, item);
+            zoneItems_.insert(key, item);
         } else {
-            zoneItems_[z.id]->setZoneGeometry(z.center, z.radius, z.type);
+            zoneItems_[key]->setZone(z);
+            zoneItems_[key]->setVisible(showThreatZones_);
         }
     }
     for (auto it = zoneItems_.begin(); it != zoneItems_.end();) {
@@ -203,24 +260,31 @@ void TacticalMapScene::renderWorld(const GuiWorldSnapshot& s) {
 }
 
 void TacticalMapScene::drawBackground(QPainter* painter, const QRectF& rect) {
-    painter->fillRect(rect, QColor(15, 23, 42)); // Koyu harita zemini
+    painter->fillRect(rect, QColor(15, 23, 42));
     QRectF sr = sceneRect();
 
     if (showGrid_) {
-    painter->setPen(QPen(QColor(30, 41, 59), 1));
-    const int gridStep = 50;
-    for (int x = 0; x <= sr.width(); x += gridStep)
-        painter->drawLine(x, 0, x, sr.height());
-    for (int y = 0; y <= sr.height(); y += gridStep)
-        painter->drawLine(0, y, sr.width(), y);
-}
+        painter->setPen(QPen(QColor(30, 41, 59), 1));
+        const int gridStep = 50;
+        for (int x = 0; x <= sr.width(); x += gridStep)
+            painter->drawLine(x, 0, x, sr.height());
+        for (int y = 0; y <= sr.height(); y += gridStep)
+            painter->drawLine(0, y, sr.width(), y);
+    }
 
     painter->setPen(QPen(QColor(56, 189, 248, 120), 2));
     painter->drawRect(sr);
 }
 
 void TacticalMapScene::mousePressEvent(QGraphicsSceneMouseEvent* event) {
-    QPointF pt = event->scenePos();
+    if (event->button() == Qt::RightButton && drawingObstacle_) {
+        cancelDrawingPreview();
+        emit statusMessage(QStringLiteral("Engel çizimi iptal edildi."));
+        event->accept();
+        return;
+    }
+
+    const QPointF pt = event->scenePos();
 
     if (mode_ == InteractionMode::Select) {
         QGraphicsScene::mousePressEvent(event);
@@ -235,14 +299,19 @@ void TacticalMapScene::mousePressEvent(QGraphicsSceneMouseEvent* event) {
         return;
     }
 
-    if (!sceneRect().contains(pt)) {
-        emit statusMessage("Seçilen nokta harita sınırları dışında.");
+    if (mode_ == InteractionMode::Pan) {
+        QGraphicsScene::mousePressEvent(event);
+        return;
+    }
+
+    if (!isPointStrictlyInsideMap(pt)) {
+        emit statusMessage(QStringLiteral("Seçilen nokta harita sınırları dışında (0 <= x < W, 0 <= y < H)."));
         return;
     }
 
     if (mode_ == InteractionMode::SetWaypoint) {
         if (selectedUavId_ < 0) {
-            emit statusMessage("Hedef atamak için önce bir İHA seçin.");
+            emit statusMessage(QStringLiteral("Hedef atamak için önce bir İHA seçin."));
             return;
         }
         emit waypointRequested(selectedUavId_, pt);
@@ -250,5 +319,110 @@ void TacticalMapScene::mousePressEvent(QGraphicsSceneMouseEvent* event) {
         emit addRadarRequested(pt, defaultZoneRadius_);
     } else if (mode_ == InteractionMode::AddNoFly) {
         emit addNoFlyRequested(pt, defaultZoneRadius_);
+    } else if (mode_ == InteractionMode::AddObstacleCircle && event->button() == Qt::LeftButton) {
+        cancelDrawingPreview();
+        drawingObstacle_ = true;
+        drawStartPos_ = pt;
+        const double r = defaultZoneRadius_;
+        previewCircleItem_ = addEllipse(
+            QRectF(pt.x() - r, pt.y() - r, 2.0 * r, 2.0 * r),
+            QPen(QColor(226, 232, 240), 1.5, Qt::DashLine),
+            QBrush(QColor(100, 116, 139, 90)));
+        previewCircleItem_->setZValue(60.0);
+        previewCircleItem_->setAcceptedMouseButtons(Qt::NoButton);
+        event->accept();
+    } else if (mode_ == InteractionMode::AddObstacleRect && event->button() == Qt::LeftButton) {
+        cancelDrawingPreview();
+        drawingObstacle_ = true;
+        drawStartPos_ = pt;
+        previewRectItem_ = addRect(
+            QRectF(pt, pt),
+            QPen(QColor(226, 232, 240), 1.5, Qt::DashLine),
+            QBrush(QColor(100, 116, 139, 90)));
+        previewRectItem_->setZValue(60.0);
+        previewRectItem_->setAcceptedMouseButtons(Qt::NoButton);
+        event->accept();
     }
+}
+
+void TacticalMapScene::mouseMoveEvent(QGraphicsSceneMouseEvent* event) {
+    if (drawingObstacle_) {
+        const QPointF cur = event->scenePos();
+        if (mode_ == InteractionMode::AddObstacleCircle && previewCircleItem_) {
+            const double dist = QLineF(drawStartPos_, cur).length();
+            const double r = (dist >= 5.0) ? dist : defaultZoneRadius_;
+            previewCircleItem_->setRect(drawStartPos_.x() - r, drawStartPos_.y() - r, 2.0 * r, 2.0 * r);
+            event->accept();
+            return;
+        }
+        if (mode_ == InteractionMode::AddObstacleRect && previewRectItem_) {
+            const QRectF sr = sceneRect();
+            const QPointF clamped(
+                std::clamp(cur.x(), sr.left(), sr.right()),
+                std::clamp(cur.y(), sr.top(), sr.bottom()));
+            previewRectItem_->setRect(QRectF(drawStartPos_, clamped).normalized());
+            event->accept();
+            return;
+        }
+    }
+    QGraphicsScene::mouseMoveEvent(event);
+}
+
+void TacticalMapScene::mouseReleaseEvent(QGraphicsSceneMouseEvent* event) {
+    if (drawingObstacle_ && event->button() == Qt::LeftButton) {
+        const QPointF cur = event->scenePos();
+        const InteractionMode activeMode = mode_;
+        const QPointF startPos = drawStartPos_;
+        cancelDrawingPreview();
+
+        if (activeMode == InteractionMode::AddObstacleCircle) {
+            const double dist = QLineF(startPos, cur).length();
+            const double radius = (dist >= 5.0) ? dist : defaultZoneRadius_;
+            if (radius < 5.0) {
+                emit statusMessage(QStringLiteral("Engel yarıçapı en az 5 m olmalıdır."));
+                event->accept();
+                return;
+            }
+            ObstacleSnapshot obs;
+            obs.shape = ZoneShapeType::Circle;
+            obs.center = startPos;
+            obs.radius = radius;
+            obs.rect = QRectF(startPos.x() - radius, startPos.y() - radius, 2.0 * radius, 2.0 * radius);
+            emit addObstacleRequested(obs);
+            event->accept();
+            return;
+        }
+
+        if (activeMode == InteractionMode::AddObstacleRect) {
+            const QRectF sr = sceneRect();
+            const QPointF clamped(
+                std::clamp(cur.x(), sr.left(), sr.right()),
+                std::clamp(cur.y(), sr.top(), sr.bottom()));
+            const QRectF rect = QRectF(startPos, clamped).normalized();
+            if (rect.width() < 5.0 || rect.height() < 5.0) {
+                emit statusMessage(QStringLiteral("Dikdörtgen engel çok küçük (en az 5x5 m)."));
+                event->accept();
+                return;
+            }
+            ObstacleSnapshot obs;
+            obs.shape = ZoneShapeType::Rectangle;
+            obs.rect = rect;
+            obs.center = rect.center();
+            obs.radius = 0.0;
+            emit addObstacleRequested(obs);
+            event->accept();
+            return;
+        }
+    }
+    QGraphicsScene::mouseReleaseEvent(event);
+}
+
+void TacticalMapScene::keyPressEvent(QKeyEvent* event) {
+    if (event->key() == Qt::Key_Escape && drawingObstacle_) {
+        cancelDrawingPreview();
+        emit statusMessage(QStringLiteral("Engel çizimi iptal edildi."));
+        event->accept();
+        return;
+    }
+    QGraphicsScene::keyPressEvent(event);
 }
