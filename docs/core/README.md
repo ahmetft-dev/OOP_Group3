@@ -28,6 +28,32 @@ For the Core presentation, explain class ownership first, then run the
 checkpoints and use the flight-state diagram to explain the final two
 outcomes.
 
+## Flight regression and diagnostic trace
+
+From the repository root, use a build with Navigation, IO and tests enabled.
+The test scans the full demo in None, V and Circle, the Circle patrol and
+three forced closures. It checks each aircraft's own limits at each step.
+
+```powershell
+cmake -S . -B build/check -G Ninja -DCMAKE_BUILD_TYPE=Release -DAEROGRID_BUILD_NAVIGATION=ON -DAEROGRID_BUILD_IO=ON
+cmake --build build/check --target core_flight_test
+ctest --test-dir build/check -R '^CoreFlightTest$' -V
+./build/check/core_flight_test.exe build/check/flight.csv
+```
+
+The CSV is opt-in. Each row uses the command sent for the step and the
+state at its end. A blank request means route following, zero means an
+explicit brake. Angles are radians. Formation and mode use the enum order
+in the shared `core/Types.h`. The entry and exit columns describe the
+cached arc. Arrival, safety and unexpected speed changes are distinct.
+Only the injected closure tick with a recorded reason can qualify for the
+safety exception. See [the contract](../interfaces.md) for interactive
+placement checks and the handling of authoritative map changes.
+
+`UAVTest` also covers a short collinear join under a lower speed request
+and the release of avoidance from rest on the final leg. In the live
+closure test the aircraft can resume on a clear detour after stopping.
+
 ## UML class diagrams
 
 ### Core and runtime ownership
@@ -35,22 +61,41 @@ outcomes.
 ```mermaid
 classDiagram
     class NavigationRuntime {
-        +step(dt)
-        +getSnapshot()
+        +step(double dt) void
+        +getSnapshot() WorldSnapshot
+        +formationStatus() const FormationStatus&
+        +setTarget(int uavId, Vec2 target) void
     }
     class SimulationEngine {
         +start()
         +pause()
         +reset()
-        +step(dt, steering)
-        +getSnapshot()
+        +step(double dt) void
+        +step(double dt, const vector~SteeringCommand~& steeringCommands) void
+        +zoneEditIssue(const ZoneSpec& zone) optional~string~
+        +getSnapshot() WorldSnapshot
+    }
+    class SimEntity {
+        <<abstract>>
+        +getId() int
+        +getPosition() Vec2
+        +update(double dt) void*
+        #setPosition(const Vec2& position) void
     }
     class UAV {
         <<abstract>>
-        +stepFlight(dt, steering, movementCheck)
-        +getSnapshot()
-        +estimateReturnEnergy(waypoints)
-        #currentPowerWatts()
+        +getType() UAVType*
+        +stepFlight(double dt, const SteeringCommand* steering, const MovementCheck& allowsMovement, bool sharedTarget) void
+        +getSnapshot() UAVSnapshot
+        +estimateReturnEnergy(const vector~Vec2~& waypoints, const MovementCheck& allowsMovement) optional~ReturnEnergyEstimate~
+        #currentPowerWatts() double
+    }
+    class UAVState {
+        +mode() FlightMode
+        +hasReturnOrder() bool
+        +assignRoute(FlightMode routeMode, bool hasWaypoints) void
+        +orderReturnHome(bool atBase) void
+        +enterEmergency(string reason) void
     }
     NavigationRuntime *-- SimulationEngine
     NavigationRuntime *-- NavigationService
@@ -64,13 +109,16 @@ classDiagram
     UAV *-- CommTransceiver
     UAV *-- UAVState
     SimulationEngine ..> WorldSnapshot : returns by value
+    NavigationRuntime ..> WorldSnapshot
     WorldSnapshot "1" *-- "0..*" UAVSnapshot
 ```
 
 The three concrete UAV types share movement and battery mechanics. Virtual
 power calculations account for Recon sensor duty, Cargo payload, and Relay
 assignment. The engine owns live UAV instances and exports snapshot copies
-to consumers.
+to consumers. `UAVSnapshot`, `WorldSnapshot`, `Scenario` and the navigation
+commands are shared module contracts. The runtime owns the service and
+engine. Planning and formation membership belong to Navigation.
 
 ### Flight behavior strategies
 
@@ -78,7 +126,7 @@ to consumers.
 classDiagram
     class FlightBehavior {
         <<interface>>
-        +computeDesiredMotion(steering)
+        +computeDesiredMotion(const SteeringCommand* steering) FlightMotion*
     }
     UAV ..> FlightBehavior : selects
     FlightBehavior <|-- PatrolBehavior

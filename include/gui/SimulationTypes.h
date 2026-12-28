@@ -10,14 +10,7 @@
 
 enum class ZoneShapeType { Circle, Rectangle };
 enum class GuiUAVType { Recon, Cargo, Relay };
-enum class GuiFlightMode {
-    Idle,
-    FollowingRoute,
-    Evading,
-    ReturningHome,
-    Completed,
-    Emergency
-};
+enum class GuiFlightMode { Moving, Evading, ReturningHome, Emergency };
 enum class GuiCommStatus { Connected, Relayed, Disconnected };
 enum class ZoneType { Radar, NoFly };
 enum class InteractionMode {
@@ -37,15 +30,6 @@ struct ZoneSnapshot {
     QPointF center;
     double radius = 50.0;
     QRectF rect;
-    QString sourceId;
-    double cost = 0.0;
-};
-
-struct GuiFormationStatus {
-    QString selected = QStringLiteral("None");
-    QString applied = QStringLiteral("None");
-    QVector<int> members;
-    QString reason;
 };
 
 struct GuiRelayRole {
@@ -73,13 +57,13 @@ struct GuiUAVSnapshot {
     QPointF position;
     double headingRad = 0.0;
     double speed = 0.0;
-    double altitude = 0.0;
-    bool altitudeIsEstimated = false;
+    double altitude = 100.0;
     double battery = 100.0;
-    GuiFlightMode mode = GuiFlightMode::Idle;
-    GuiCommStatus comm = GuiCommStatus::Disconnected;
+    GuiFlightMode mode = GuiFlightMode::Moving;
+    GuiCommStatus comm = GuiCommStatus::Connected;
     double commRange = 0.0;
     QVector<QPointF> plannedPath;
+<<<<<<< HEAD
     QPointF target;
     bool hasRelayAssignment = false;
     int relayAssignedUavId = -1;
@@ -90,23 +74,24 @@ struct GuiUAVSnapshot {
     QString routeIssue;
     QString emergencyReason;
     bool landedAtBase = false;
+=======
+>>>>>>> origin/main
 };
 
 struct ObstacleSnapshot {
     int id = 0;
     QRectF rect;
-    ZoneShapeType shape = ZoneShapeType::Rectangle;
-    QPointF center;
-    double radius = 0.0;
-    QString sourceId;
 };
 
 struct GuiWorldSnapshot {
+<<<<<<< HEAD
     GuiFormationStatus formationStatus;
     bool hasFormationStatus = false;
     GuiRelayReport relayReport;
     bool hasRelayReport = false;
     QVector<int> waitingUavIds;
+=======
+>>>>>>> origin/main
     double width = 800.0;
     double height = 600.0;
     double simTime = 0.0;
@@ -134,11 +119,15 @@ public:
     virtual void setFormation(const QString& formation) = 0;
     virtual bool loadScenario(const QString& filePath, QString& errorOut) = 0;
 
+<<<<<<< HEAD
     virtual QString lastError() const { return {}; }
     virtual bool lastCommandSucceeded() const { return true; }
     virtual void clearLastError() {}
 
     virtual std::size_t currentReplayIndex() const { return 0; }
+=======
+        
+>>>>>>> origin/main
     virtual std::size_t replayFrameCount() const { return 0; }
     virtual bool enterReplayMode() { return false; }
     virtual void exitReplayMode() {}
@@ -191,7 +180,7 @@ public:
             u.speed = 35.0 + i * 4.0;
             u.altitude = 120.0 + i * 20.0;
             u.battery = (i == 3) ? 18.0 : (95.0 - i * 8.0);
-            u.mode = (i == 3) ? GuiFlightMode::ReturningHome : GuiFlightMode::FollowingRoute;
+            u.mode = (i == 3) ? GuiFlightMode::ReturningHome : GuiFlightMode::Moving;
             u.comm = (i == 5) ? GuiCommStatus::Disconnected : (i == 4 ? GuiCommStatus::Relayed : GuiCommStatus::Connected);
             u.commRange = (types[i] == GuiUAVType::Relay) ? 260.0 : 200.0;
             u.plannedPath = { u.position, QPointF(680.0, 80.0 + i * 80.0) };

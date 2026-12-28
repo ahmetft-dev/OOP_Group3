@@ -11,6 +11,7 @@
 #include <unordered_set>
 
 namespace {
+<<<<<<< HEAD
 
 QString formationTypeToQString(FormationType f) {
     switch (f) {
@@ -236,6 +237,57 @@ double computeVisualAltitude(const UAVSnapshot& u, const Vec2& basePosition) {
 }
 
 GuiUAVSnapshot convertUav(const UAVSnapshot& cu, const Vec2& basePosition) {
+=======
+    void applyDefaultAltitudes(std::vector<UAVSnapshot>& uavs, const Vec2& basePosition) {
+    for (auto& u : uavs) {
+        if (u.altitude > 0.0) continue; // Core gerçek irtifa verirse dokunma
+
+        if (u.flightMode == FlightMode::Emergency) {
+            u.altitude = 0.0;
+            continue;
+        }
+
+        double cruiseAlt = 100.0;
+        switch (u.type) {
+            case UAVType::Recon: cruiseAlt = 120.0; break;
+            case UAVType::Cargo: cruiseAlt = 80.0;  break;
+            case UAVType::Relay: cruiseAlt = 180.0; break;
+        }
+        cruiseAlt += (u.id % 3) * 5.0;
+
+        const double speed = u.velocity.length();
+        const double speedRatio = (u.maxSpeed > 1e-6)
+            ? std::clamp(speed / u.maxSpeed, 0.0, 1.0)
+            : 0.0;
+
+        // Seyir hâlinde tam irtifa, yavaşlayınca/dönüşlerde hafif alçalma
+        double alt = cruiseAlt - (1.0 - speedRatio) * 12.0;
+
+        // Eve dönerken üsse yaklaştıkça kademeli alçalma
+        if (u.flightMode == FlightMode::ReturningHome) {
+            const double distToBase = u.position.distanceTo(basePosition);
+            const double approachFactor = std::clamp(distToBase / 150.0, 0.15, 1.0);
+            alt *= approachFactor;
+        } else if (u.flightMode == FlightMode::Completed) {
+            alt = std::max(15.0, cruiseAlt * 0.45);
+        }
+
+        // Uçuş sırasında hafif barometrik/rüzgâr salınımı (±2.5 m)
+        const double phase = (100.0 - u.batteryPct) * 6.0
+                           + (u.position.x + u.position.y) * 0.02
+                           + u.id * 1.7;
+        alt += std::sin(phase) * 2.5;
+
+        u.altitude = std::max(0.0, alt);
+    }
+}
+
+void applyDefaultAltitudes(WorldSnapshot& world) {
+    applyDefaultAltitudes(world.uavs, world.base.position);
+}
+
+GuiUAVSnapshot convertUav(const UAVSnapshot& cu) {
+>>>>>>> origin/main
     GuiUAVSnapshot gu;
     gu.id = cu.id;
     gu.commRange = cu.commRange;
@@ -245,6 +297,7 @@ GuiUAVSnapshot convertUav(const UAVSnapshot& cu, const Vec2& basePosition) {
         case UAVType::Relay: gu.type = GuiUAVType::Relay; break;
     }
     gu.position = QPointF(cu.position.x, cu.position.y);
+<<<<<<< HEAD
     gu.target = QPointF(cu.target.x, cu.target.y);
     gu.headingRad = cu.headingRad;
     gu.speed = cu.speed;
@@ -271,6 +324,18 @@ GuiUAVSnapshot convertUav(const UAVSnapshot& cu, const Vec2& basePosition) {
         case FlightMode::ReturningHome:  gu.mode = GuiFlightMode::ReturningHome; break;
         case FlightMode::Completed:      gu.mode = GuiFlightMode::Completed; break;
         case FlightMode::Emergency:      gu.mode = GuiFlightMode::Emergency; break;
+=======
+    gu.headingRad = cu.headingRad;
+    gu.speed = cu.speed;
+    gu.altitude = cu.altitude;
+    gu.battery = cu.batteryPct;
+
+    switch (cu.flightMode) {
+        case FlightMode::Evading:       gu.mode = GuiFlightMode::Evading; break;
+        case FlightMode::ReturningHome: gu.mode = GuiFlightMode::ReturningHome; break;
+        case FlightMode::Emergency:     gu.mode = GuiFlightMode::Emergency; break;
+        default:                        gu.mode = GuiFlightMode::Moving; break;
+>>>>>>> origin/main
     }
 
     switch (cu.commStatus) {
@@ -279,6 +344,7 @@ GuiUAVSnapshot convertUav(const UAVSnapshot& cu, const Vec2& basePosition) {
         case CommStatus::Disconnected: gu.comm = GuiCommStatus::Disconnected; break;
     }
 
+<<<<<<< HEAD
     if (cu.relayAssignedUavId.has_value()) {
         gu.hasRelayAssignment = true;
         gu.relayAssignedUavId = *cu.relayAssignedUavId;
@@ -298,6 +364,8 @@ GuiUAVSnapshot convertUav(const UAVSnapshot& cu, const Vec2& basePosition) {
         gu.emergencyReason = QString::fromStdString(*cu.emergencyReason);
     }
 
+=======
+>>>>>>> origin/main
     if (!cu.plannedPath.empty()) {
         gu.plannedPath.push_back(gu.position);
         for (const auto& wp : cu.plannedPath) {
@@ -314,23 +382,15 @@ void appendZones(GuiWorldSnapshot& gw,
     for (const auto& t : threats) {
         ZoneSnapshot z;
         z.id = zoneId++;
-        z.sourceId = t.id.empty()
-            ? QStringLiteral("radar#%1").arg(z.id)
-            : QStringLiteral("radar:%1").arg(QString::fromStdString(t.id));
         z.type = ZoneType::Radar;
-        z.shape = ZoneShapeType::Circle;
         z.center = QPointF(t.center.x, t.center.y);
         z.radius = t.radius;
-        z.cost = t.cost;
         gw.zones.push_back(z);
     }
 
     for (const auto& nfz : noFlyZones) {
         ZoneSnapshot z;
         z.id = zoneId++;
-        z.sourceId = nfz.id.empty()
-            ? QStringLiteral("nofly#%1").arg(z.id)
-            : QStringLiteral("nofly:%1").arg(QString::fromStdString(nfz.id));
         z.type = ZoneType::NoFly;
         if (nfz.shape == ZoneShape::Rectangle) {
             z.shape = ZoneShapeType::Rectangle;
@@ -341,8 +401,6 @@ void appendZones(GuiWorldSnapshot& gw,
             z.shape = ZoneShapeType::Circle;
             z.center = QPointF(nfz.position.x, nfz.position.y);
             z.radius = nfz.radius;
-            z.rect = QRectF(nfz.position.x - nfz.radius, nfz.position.y - nfz.radius,
-                            2.0 * nfz.radius, 2.0 * nfz.radius);
         }
         gw.zones.push_back(z);
     }
@@ -353,21 +411,7 @@ void appendObstacles(GuiWorldSnapshot& gw, const std::vector<ZoneSpec>& obstacle
     for (const auto& o : obstacles) {
         ObstacleSnapshot ob;
         ob.id = obsId++;
-        ob.sourceId = o.id.empty()
-            ? QStringLiteral("obs#%1").arg(ob.id)
-            : QStringLiteral("obs:%1").arg(QString::fromStdString(o.id));
-        if (o.shape == ZoneShape::Circle) {
-            ob.shape = ZoneShapeType::Circle;
-            ob.center = QPointF(o.position.x, o.position.y);
-            ob.radius = o.radius;
-            ob.rect = QRectF(o.position.x - o.radius, o.position.y - o.radius,
-                             2.0 * o.radius, 2.0 * o.radius);
-        } else {
-            ob.shape = ZoneShapeType::Rectangle;
-            ob.rect = QRectF(o.position.x, o.position.y, o.width, o.height);
-            ob.center = ob.rect.center();
-            ob.radius = 0.0;
-        }
+        ob.rect = QRectF(o.position.x, o.position.y, o.width, o.height);
         gw.obstacles.push_back(ob);
     }
 }
@@ -484,6 +528,7 @@ Scenario CoreEngineAdapter::makeDefaultScenario() {
     return s;
 }
 
+<<<<<<< HEAD
 bool CoreEngineAdapter::applyScenario(const Scenario& scenario, QString& errorOut) {
     return tryRebuildEngine(scenario, &errorOut);
 }
@@ -533,6 +578,41 @@ void CoreEngineAdapter::rebuildEngine() {
     if (!tryRebuildEngine(scenario_, &err)) {
         qWarning() << "CoreEngineAdapter::rebuildEngine failed:" << err;
     }
+=======
+void CoreEngineAdapter::syncNavigationMap(const WorldSnapshot& world) {
+    if (world.mapRevision > knownRevision_) {
+        navigation_.onMapChanged({
+            world.mapRevision,
+            world.threats,
+            world.obstacles,
+            world.noFlyZones
+        });
+        knownRevision_ = world.mapRevision;
+    }
+}
+
+void CoreEngineAdapter::rebuildEngine() {
+    knownRevision_ = 0;
+    nextZoneId_ = 1;
+    navigation_.configureFromScenario(scenario_);
+
+    engine_ = std::make_unique<SimulationEngine>(
+        scenario_,
+        [this](const WorldSnapshot& world, const UAVSnapshot& uav) {
+            syncNavigationMap(world);
+            return navigation_.planPath(uav.position, uav.target);
+        }
+    );
+
+    const auto snap = engine_->getSnapshot();
+    const auto conns = navigation_.analyzeConnections(snap);
+    engine_->applyCommStatusUpdates(conns);
+
+    replayController_.exitReplay();
+    recorder_.clear();
+    recorder_.startRecording();
+    recorder_.recordIfDue(getCoreSnapshot());
+>>>>>>> origin/main
 }
 
 void CoreEngineAdapter::start() {
@@ -540,6 +620,7 @@ void CoreEngineAdapter::start() {
     if (replayController_.isInReplayMode()) {
         replayController_.exitReplay();
     }
+<<<<<<< HEAD
     replayTimeAccumulator_ = 0.0;
     lastError_.clear();
     lastCommandSucceeded_ = true;
@@ -550,10 +631,18 @@ void CoreEngineAdapter::pause() {
     if (runtime_) {
         runtime_->pause();
     }
+=======
+    recorder_.startRecording();
+    engine_->start();
+}
+
+void CoreEngineAdapter::pause() {
+    engine_->pause();
+>>>>>>> origin/main
 }
 
 bool CoreEngineAdapter::isRunning() const {
-    return runtime_ && runtime_->isRunning();
+    return engine_->isRunning();
 }
 
 void CoreEngineAdapter::reset() {
@@ -564,6 +653,7 @@ void CoreEngineAdapter::reset() {
 }
 
 void CoreEngineAdapter::step(double dt) {
+<<<<<<< HEAD
     if (!runtime_ || !runtime_->isRunning() || replayController_.isInReplayMode()) return;
     try {
         runtime_->step(dt);
@@ -572,6 +662,26 @@ void CoreEngineAdapter::step(double dt) {
         recordStepSnapshot<RecordedFrame>(recorder_, snap, fs);
         lastError_.clear();
         lastCommandSucceeded_ = true;
+=======
+    if (!engine_->isRunning()) return;
+
+    try {
+        const auto before = engine_->getSnapshot();
+        syncNavigationMap(before);
+
+        const auto conns = navigation_.analyzeConnections(before);
+        engine_->applyCommStatusUpdates(conns);
+
+        const auto relays = navigation_.assignRelayTargets(engine_->getSnapshot());
+        engine_->applyRelayAssignments(relays);
+
+        const auto steering = navigation_.computeSteering(engine_->getSnapshot(), dt);
+        engine_->step(dt, steering);
+
+        const auto after = engine_->getSnapshot();
+        engine_->applyCommStatusUpdates(navigation_.analyzeConnections(after));
+        recorder_.recordIfDue(getCoreSnapshot());
+>>>>>>> origin/main
     } catch (const std::exception& ex) {
         runtime_->pause();
         lastError_ = QStringLiteral("Simülasyon adımı hata verdi ve duraklatıldı: %1")
@@ -581,9 +691,7 @@ void CoreEngineAdapter::step(double dt) {
     }
 }
 
-GuiWorldSnapshot CoreEngineAdapter::convertToGuiSnapshot(
-    const WorldSnapshot& cw,
-    const FormationStatus* formationStatus) const {
+GuiWorldSnapshot CoreEngineAdapter::convertToGuiSnapshot(const WorldSnapshot& cw) const {
     GuiWorldSnapshot gw;
     gw.width = cw.map.width;
     gw.height = cw.map.height;
@@ -592,11 +700,14 @@ GuiWorldSnapshot CoreEngineAdapter::convertToGuiSnapshot(
     gw.baseCommRange = cw.base.commRange;
 
     for (const auto& cu : cw.uavs) {
-        gw.uavs.push_back(convertUav(cu, cw.base.position));
+        gw.uavs.push_back(convertUav(cu));
     }
     appendZones(gw, cw.threats, cw.noFlyZones);
     appendObstacles(gw, cw.obstacles);
+    return gw;
+}
 
+<<<<<<< HEAD
     gw.formationStatus.selected = formationTypeToQString(cw.formation);
     if (formationStatus) {
         gw.hasFormationStatus = true;
@@ -608,29 +719,102 @@ GuiWorldSnapshot CoreEngineAdapter::convertToGuiSnapshot(
     } else {
         gw.hasFormationStatus = false;
         gw.formationStatus.applied = QStringLiteral("None");
+=======
+GuiWorldSnapshot CoreEngineAdapter::convertFrameToGuiSnapshot(const RecordedFrame& frame) const {
+    GuiWorldSnapshot gw;
+    gw.width = scenario_.map.width;
+    gw.height = scenario_.map.height;
+    gw.simTime = frame.timestampSec;
+    gw.basePosition = QPointF(scenario_.base.position.x, scenario_.base.position.y);
+    gw.baseCommRange = scenario_.base.commRange;
+
+    for (const auto& cu : frame.uavs) {
+        GuiUAVSnapshot gu = convertUav(cu);
+        if (gu.commRange <= 0.0) {
+            for (const auto& spec : scenario_.uavs) {
+                if (spec.id == gu.id) {
+                    gu.commRange = spec.commRange;
+                    break;
+                }
+            }
+        }
+        gw.uavs.push_back(std::move(gu));
+>>>>>>> origin/main
     }
+    appendZones(gw, frame.threats, frame.noFlyZones);
+    appendObstacles(gw, scenario_.obstacles);
     return gw;
 }
 
 WorldSnapshot CoreEngineAdapter::getCoreSnapshot() const {
-    return runtime_->getSnapshot();
+    WorldSnapshot snap = engine_->getSnapshot();
+    applyDefaultAltitudes(snap);
+    return snap;
 }
 
 GuiWorldSnapshot CoreEngineAdapter::getSnapshot() const {
+<<<<<<< HEAD
     const WorldSnapshot cw = runtime_->getSnapshot();
     const FormationStatus fs = runtime_->formationStatus();
     GuiWorldSnapshot gw = convertToGuiSnapshot(cw, &fs);
     populateLiveRelayAndWaiting(gw, *runtime_);
     return gw;
+=======
+    return convertToGuiSnapshot(getCoreSnapshot());
+>>>>>>> origin/main
 }
 
 std::optional<RecordedFrame> CoreEngineAdapter::currentReplayFrame() const {
-    return replayController_.currentFrame();
+    auto frame = replayController_.currentFrame();
+    if (frame.has_value()) {
+        applyDefaultAltitudes(frame->uavs, scenario_.base.position);
+    }
+    return frame;
 }
 
-QString CoreEngineAdapter::currentFormation() const {
-    if (!runtime_) return QStringLiteral("None");
-    return formationTypeToQString(runtime_->getSnapshot().formation);
+void CoreEngineAdapter::setTarget(int uavId, const QPointF& point) {
+    try {
+        engine_->setTarget(uavId, {point.x(), point.y()});
+    } catch (const std::exception& ex) {
+        qWarning() << "setTarget error:" << ex.what();
+    }
+}
+
+void CoreEngineAdapter::addThreat(const ZoneSnapshot& zone) {
+    try {
+        ThreatZone t;
+        t.id = "gui-radar-" + std::to_string(nextZoneId_++);
+        t.center = {zone.center.x(), zone.center.y()};
+        t.radius = zone.radius;
+        t.cost = 50.0;
+        engine_->addThreat(t);
+    } catch (const std::exception& ex) {
+        qWarning() << "addThreat error:" << ex.what();
+    }
+}
+
+void CoreEngineAdapter::addNoFlyZone(const ZoneSnapshot& zone) {
+    try {
+        ZoneSpec z;
+        z.id = "gui-nofly-" + std::to_string(nextZoneId_++);
+        z.shape = ZoneShape::Circle;
+        z.position = {zone.center.x(), zone.center.y()};
+        z.radius = zone.radius;
+        engine_->addNoFlyZone(z);
+    } catch (const std::exception& ex) {
+        qWarning() << "addNoFlyZone error:" << ex.what();
+    }
+}
+
+void CoreEngineAdapter::setFormation(const QString& formation) {
+    FormationType f = FormationType::None;
+    if (formation.contains("V", Qt::CaseInsensitive)) {
+        f = FormationType::V;
+    } else if (formation.contains("Circle", Qt::CaseInsensitive) ||
+               formation.contains("Daire", Qt::CaseInsensitive)) {
+        f = FormationType::Circle;
+    }
+    engine_->changeFormation(f);
 }
 
 bool CoreEngineAdapter::loadScenario(const QString& filePath, QString& errorOut) {
@@ -684,6 +868,7 @@ bool CoreEngineAdapter::loadScenario(const QString& filePath, QString& errorOut)
 std::size_t CoreEngineAdapter::replayFrameCount() const {
     return recorder_.frameCount();
 }
+<<<<<<< HEAD
 
 GuiWorldSnapshot CoreEngineAdapter::convertFrameToGuiSnapshot(const RecordedFrame& frame) const {
     GuiWorldSnapshot gw;
@@ -917,11 +1102,19 @@ bool CoreEngineAdapter::enterReplayMode() {
         replayController_.seek(count - 1);
     }
     return true;
+=======
+
+bool CoreEngineAdapter::enterReplayMode() {
+    engine_->pause();
+    recorder_.stopRecording();
+    return replayController_.enterReplay();
+>>>>>>> origin/main
 }
 
 void CoreEngineAdapter::exitReplayMode() {
     replayTimeAccumulator_ = 0.0;
     replayController_.exitReplay();
+    recorder_.startRecording();
 }
 
 bool CoreEngineAdapter::isInReplayMode() const {
@@ -936,6 +1129,7 @@ bool CoreEngineAdapter::seekReplay(std::size_t frameIndex) {
     return replayController_.seek(frameIndex);
 }
 
+<<<<<<< HEAD
 void CoreEngineAdapter::playReplay() {
     if (!replayController_.isInReplayMode() && !enterReplayMode()) {
         return;
@@ -1056,6 +1250,18 @@ std::optional<RecordedFrame> CoreEngineAdapter::replayFrameAt(std::size_t index)
     return recorder_.frameAt(index);
 }
 
+=======
+QString CoreEngineAdapter::currentFormation() const {
+    if (!engine_) return QStringLiteral("None");
+    switch (engine_->getSnapshot().formation) {
+        case FormationType::V:      return QStringLiteral("V-Formation");
+        case FormationType::Circle: return QStringLiteral("Circle");
+        case FormationType::None:
+        default:                    return QStringLiteral("None");
+    }
+}
+
+>>>>>>> origin/main
 std::optional<GuiWorldSnapshot> CoreEngineAdapter::currentReplaySnapshot() const {
     const auto frame = currentReplayFrame();
     if (!frame.has_value()) {

@@ -81,6 +81,7 @@ ControlPanelDock::ControlPanelDock(QWidget* parent) : QWidget(parent) {
     paramLayout->setSpacing(4);
     formationCombo_ = new QComboBox(this);
     formationCombo_->addItems({"None", "V-Formation", "Circle"});
+<<<<<<< HEAD
 
     formationStatusLabel_ = new QLabel("Seçilen: None · Aktif değil", this);
     formationStatusLabel_->setWordWrap(true);
@@ -88,6 +89,8 @@ ControlPanelDock::ControlPanelDock(QWidget* parent) : QWidget(parent) {
     relaySummaryLabel_ = new QLabel("Röle / Bekleme: Kayıt yok", this);
     relaySummaryLabel_->setWordWrap(true);
 
+=======
+>>>>>>> origin/main
     radiusSpin_ = new QDoubleSpinBox(this);
     radiusSpin_->setRange(20.0, 250.0);
     radiusSpin_->setValue(75.0);
@@ -95,9 +98,13 @@ ControlPanelDock::ControlPanelDock(QWidget* parent) : QWidget(parent) {
 
     paramLayout->addWidget(new QLabel("Formasyon:", this));
     paramLayout->addWidget(formationCombo_);
+<<<<<<< HEAD
     paramLayout->addWidget(formationStatusLabel_);
     paramLayout->addWidget(relaySummaryLabel_);
     paramLayout->addWidget(new QLabel("Bölge / Engel Yarıçapı:", this));
+=======
+    paramLayout->addWidget(new QLabel("Bölge Yarıçapı:", this));
+>>>>>>> origin/main
     paramLayout->addWidget(radiusSpin_);
 
     connect(formationCombo_, &QComboBox::currentTextChanged, this, &ControlPanelDock::formationChanged);
@@ -118,6 +125,7 @@ ControlPanelDock::ControlPanelDock(QWidget* parent) : QWidget(parent) {
     layout->addStretch();
 }
 
+<<<<<<< HEAD
 void ControlPanelDock::updateFormationStatus(const GuiFormationStatus& status, bool hasStatus) {
     if (!formationStatusLabel_) return;
     if (!hasStatus) {
@@ -187,10 +195,14 @@ void ControlPanelDock::updateRelaySummary(const GuiWorldSnapshot& world) {
 }
 
 void ControlPanelDock::updateSelectedUav(const GuiUAVSnapshot* uav, const GuiWorldSnapshot* world) {
+=======
+void ControlPanelDock::updateSelectedUav(const GuiUAVSnapshot* uav) {
+>>>>>>> origin/main
     if (!uav) {
         uavInfoLabel_->setText("İHA seçilmedi.");
         return;
     }
+<<<<<<< HEAD
 
     auto modeStr = [](GuiFlightMode m) {
         switch (m) {
@@ -282,8 +294,16 @@ void ControlPanelDock::updateSelectedUav(const GuiUAVSnapshot* uav, const GuiWor
         lines << QString("Acil Durum: %1").arg(uav->emergencyReason);
     }
     uavInfoLabel_->setText(lines.join("\n"));
+=======
+    uavInfoLabel_->setText(
+        QString("ID: U%1\nKonum: (%2, %3)\nHız: %4 m/s\nBatarya: %5%")
+            .arg(uav->id)
+            .arg(uav->position.x(), 0, 'f', 1)
+            .arg(uav->position.y(), 0, 'f', 1)
+            .arg(uav->speed, 0, 'f', 1)
+            .arg(uav->battery, 0, 'f', 1));
+>>>>>>> origin/main
 }
-
 void ControlPanelDock::setFormationSelection(const QString& formation) {
     if (!formationCombo_) return;
     QSignalBlocker blocker(formationCombo_);

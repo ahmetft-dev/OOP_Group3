@@ -76,6 +76,15 @@ The runtime initializes Core and Navigation from that scenario.
 
 UAVSpec contains initial UAV parameters.
 
+Create a new world from a validated scenario before starting a flight.
+Use unique positive UAV IDs and one of Recon, Cargo or Relay. Scenario
+files require positive finite speed and communication ranges. The engine
+also supports stationary and zero-range test fixtures and a blocked base
+for return-failure tests. Battery percentage must be finite and in [0,100].
+Use the role-specific fields below only for the corresponding aircraft.
+Editing a preflight roster requires building a new scenario. There is no
+in-flight insertion API that preserves live time and replay history.
+
 `UAVSpec::maxTurnRateRadPerSec` and `UAVSpec::maxAcceleration` must be finite
 and positive. Their defaults are π radians per second and 60 simulation
 units per second squared.
@@ -123,7 +132,9 @@ zero-based patrol target index while a patrol is active.
 
 ## 7. Geometry Contract
 
-Map coordinates must remain inside map boundaries.
+Positions, patrol points, targets, zone anchors and route waypoints use
+half-open bounds `0 <= x < width` and `0 <= y < height`. Dimensions, cell
+size and radii must be finite and positive. Radar costs must be finite.
 
 ZoneSpec supports Rectangle and Circle.
 
@@ -143,9 +154,13 @@ Obstacle and no-fly zones are non-traversable.
 
 Radar zones use a non-negative traversal cost.
 
-The initial obstacle schema supports rectangles.
+Core accepts circular and rectangular physical obstacles and no-fly areas.
+The boundary belongs to the blocked area, including tangent contact. A
+partly occupied grid cell can contain a valid start. Navigation must plan
+from the actual point and Core checks each connecting segment. Never move
+the UAV to a cell center to make the request succeed.
 
-Zone IDs must be unique within the world.
+Zone IDs must be nonempty and unique across all three zone lists.
 
 ## 8. Snapshot Contract
 
@@ -204,6 +219,19 @@ WorldSnapshot getSnapshot() const;
 reset() restores the initial Scenario and resets
 simulation time and map revision.
 
+For interactive placement, the engine exposes
+`std::optional<std::string> SimulationEngine::zoneEditIssue(const ZoneSpec&) const`.
+Call it immediately before adding a physical obstacle or no-fly area.
+A reason means the editor should leave the world unchanged and display
+the reason. It checks shape, ID, base, current positions and straight
+braking paths. This Core preflight is separate from the runtime facade.
+Authoritative scenario changes may force a closure. Each accepted edit
+increments the revision once and invalidates staged paths and cached
+turns. If a new hard zone covers an airborne mission's braking path,
+the next step records a safety stop without advancing the position.
+An available detour can start from rest on the following step. A failed
+return to a closed base produces an Emergency with a reason.
+
 ## 10. Navigation APIs
 
 ### NavigationService API
@@ -244,6 +272,7 @@ void reset();
 void step(double dt);
 bool isRunning() const noexcept;
 WorldSnapshot getSnapshot() const;
+const FormationStatus& formationStatus() const noexcept;
 
 void setTarget(int uavId, Vec2 target);
 void addThreat(const ThreatZone& threat);
@@ -258,7 +287,7 @@ pauses the simulation.
 
 During a running step, the runtime synchronizes map changes with Navigation,
 updates communication status, applies relay assignments, and computes
-steering. It then advances Core, which requests any pending routes through
+steering with the same `dt` as the engine. It then advances Core, which requests any pending routes through
 the runtime's planner, and refreshes communication status for the resulting
 state.
 
@@ -301,9 +330,9 @@ bool SimulationEngine::applyPathResult(
 Use the map revision and UAV snapshot taken when requesting the route.
 The engine returns false if the revision, position, or target has changed,
 or if the UAV is in Emergency or has completed its return home.
-A current failed result clears the active path. A current successful
-result supplies the remaining waypoints for the engine to follow.
-Changing a target clears that UAV's route. Changing the map clears all routes.
+A current failed external result clears the active path. A successful
+external replacement that crosses an obstacle or no-fly area is rejected
+before altering the existing route. Changing the map clears all routes.
 
 Core can receive a route provider through the optional
 `SimulationEngine(const Scenario&, PathPlanner)` constructor. The provider
@@ -345,6 +374,20 @@ unavailable route or insufficient energy for an ordered return sets
 one. Battery depletion before arrival also sets `Emergency`. Arrival at
 base completes the return and ends power consumption. Reset restores the
 scenario and clears the return order and diagnostic state.
+
+`UAVSnapshot.landedAtBase` is true only after a completed return order.
+A mission that ends at the base is still an ordinary mission. Keep landed
+aircraft in the snapshot and in recordings. Exclude them from airborne
+separation measurements and preserve the flag on replay. Reset clears it.
+
+Core treats the base as a single landing point. Among ready returns the
+nearest UAV gets clearance first (scenario order breaks ties). It keeps
+clearance for the whole return. Other returning UAVs wait at their starting
+positions, with `Waiting for landing clearance.` in `routeIssue`. They draw
+power while waiting. If the remaining battery cannot cover the flight,
+Core reports an Emergency. Map changes require fresh routes and energy
+estimates. This queue only serializes returns. Navigation still needs to
+keep airborne traffic clear of waiting aircraft and the active return path.
 
 ## 12. Steering Contract
 
@@ -388,19 +431,46 @@ and use a slower, obstacle-checked arc at corners with room to turn. The UAV can
 try a tighter arc or stop and turn in place at a blocked corner or reversal. Installing a valid
 replacement mission route preserves current velocity, and a changed heading
 can require controlled braking. Final arrival still stops at the exact goal.
-A non-avoidance steering command aimed at an intermediate waypoint can use
-the same route corner within the requested speed. If the remaining distance
+A missing steering command follows the route. An explicit zero requests
+braking. When an aligned speed request changes before a checked corner,
+the lowest reachable entry speed is `sqrt(max(0, v² - 2ad))` with distance
+`d` to the entry. On the arc, each command limits only its own time step.
+Travel includes the acceleration ramp and any time at constant speed.
+The remaining part of a step after exiting the arc belongs to the next leg.
+At a straight intermediate point, braking can continue onto the next
+segment. A stationary aircraft resuming a command along its final route
+turns toward the target before moving, as in Navigation's route prediction.
+During avoidance, route following
+applies only to a straight step before the turn. If the remaining distance
 is too short for full braking at the final waypoint, arrival still stops there.
 
+During avoidance, an independent UAV can rejoin the next route leg if it
+actually crosses that segment in the forward direction. The connection
+must be clear with enough distance left to stop. Core retains the waypoint
+sequence for UAVs sharing a current target at the start of the step.
+Rejoining never completes a mission or advances a patrol target by itself.
+
+With a planner installed, an active or waiting UAV validates a new manual
+target before changing its mission. When space permits, the planner starts at a point
+ahead on the current heading, allowing for braking and the turn entry.
+The validated approach is part of the route. A failed request leaves the
+previous target, route and speed intact.
+
 Core checks each movement segment against the map boundary, obstacles and
-no-fly zones. Steering accounts for the room needed to brake along the
-proposed heading. A rejected segment stops translation while allowing the
+no-fly zones. Route following checks the next step plus the stopping
+distance when approaching an obstruction. If steering would eliminate
+the remaining braking room, the UAV can brake on its previous heading.
+When a map edit invalidates a mission and replanning fails, the UAV
+brakes if the stopping segment is clear. An obstruction inside that
+segment can force an immediate stop. A rejected segment stops translation while allowing the
 UAV to turn in place. If a planned route remains blocked for at least half
 a second, Core requests a replacement when a planner is available. If this
 recovery request fails, Core retains the original mission route and continues
-to check each segment.
-`UAVSnapshot.routeIssue` describes a rejected movement or unsuccessful
-route request. It is separate from the reason for an Emergency.
+to check each segment. Core makes at most three recovery requests without
+movement. Progress, a new target or a map revision resets that budget.
+`UAVSnapshot.routeIssue` describes a rejected movement, unsuccessful
+route request or a wait for landing clearance. It is separate from
+`emergencyReason`.
 
 Compute steering from a consistent world snapshot and pass the same time
 step to Navigation and Core.
@@ -438,9 +508,13 @@ An active assignment temporarily changes the Relay's target. With an
 installed path planner, Core checks the replacement route before accepting
 the assignment and stages it until the next simulation step, after that
 step's steering has been calculated. A map revision discards the staged
-route and triggers a new route check. Velocity carries over if it already
-follows the first leg and has room to brake along it. Otherwise the Relay
-starts the replacement route from rest.
+route and triggers a new route check. Staging preserves velocity. For a
+direction change Core checks both the braking segment and the connection
+from the stopping point to the first waypoint. The Relay brakes on its
+current heading before turning. If an intermediate waypoint lies on the
+braking segment, Core plans again from a clear point with room to turn
+or from the stopping point. It validates that route before staging it.
+Cancellation uses the same route checks.
 An unreachable replacement leaves the current mission and velocity in place
 and reports the reason in `routeIssue`. The snapshot contains
 `relayAssignedUavId` for accepted assignments. Cancellation restores the mission
