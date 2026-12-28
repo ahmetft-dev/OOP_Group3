@@ -1,5 +1,5 @@
 #include <iostream>
-#include <cassert>
+#include "CoreCheck.h"
 #include <stdexcept>
 #include <limits>
 
@@ -13,16 +13,16 @@ int main() {
     // Test 1: GPS initial position
     GpsSensor gps({10.0, 20.0});
 
-    assert(gps.getReportedPosition().x == 10.0);
-    assert(gps.getReportedPosition().y == 20.0);
+    CORE_CHECK(gps.getReportedPosition().x == 10.0);
+    CORE_CHECK(gps.getReportedPosition().y == 20.0);
 
     cout << "Test 1 passed: GPS initial position" << endl;
 
     // Test 2: GPS update
     gps.update({30.0, 40.0});
 
-    assert(gps.getReportedPosition().x == 30.0);
-    assert(gps.getReportedPosition().y == 40.0);
+    CORE_CHECK(gps.getReportedPosition().x == 30.0);
+    CORE_CHECK(gps.getReportedPosition().y == 40.0);
 
     cout << "Test 2 passed: GPS update" << endl;
 
@@ -39,21 +39,21 @@ int main() {
         exceptionThrown = true;
     }
 
-    assert(exceptionThrown);
+    CORE_CHECK(exceptionThrown);
 
     cout << "Test 3 passed: Invalid GPS position" << endl;
 
     // Test 4: Communication range
     CommTransceiver comm(200.0);
 
-    assert(comm.getRange() == 200.0);
+    CORE_CHECK(comm.getRange() == 200.0);
 
     cout << "Test 4 passed: Communication range" << endl;
 
     // Test 5: Update communication range
     comm.setRange(250.0);
 
-    assert(comm.getRange() == 250.0);
+    CORE_CHECK(comm.getRange() == 250.0);
 
     cout << "Test 5 passed: Range update" << endl;
 
@@ -67,8 +67,8 @@ int main() {
         exceptionThrown = true;
     }
 
-    assert(exceptionThrown);
-    assert(comm.getRange() == 250.0);
+    CORE_CHECK(exceptionThrown);
+    CORE_CHECK(comm.getRange() == 250.0);
 
     cout << "Test 6 passed: Invalid range" << endl;
 

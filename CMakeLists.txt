@@ -20,6 +20,14 @@ option(AEROGRID_BUILD_TELEMETRY "Build the Telemetry module" OFF)
 option(AEROGRID_BUILD_GUI "Build the GUI module" OFF)
 option(AEROGRID_BUILD_CORE_DEMO "Build the Core and Navigation console demo" OFF)
 
+if(AEROGRID_BUILD_GUI)
+    # A GUI build always includes its runtime, scenario loader and charts.
+    set(AEROGRID_BUILD_NAVIGATION ON)
+    set(AEROGRID_BUILD_IO ON)
+    set(AEROGRID_BUILD_TELEMETRY ON)
+    find_package(Qt6 REQUIRED COMPONENTS Widgets Charts)
+endif()
+
 # Core is always built and remains independent of Qt.
 add_subdirectory(src/core)
 
@@ -47,6 +55,27 @@ foreach(module navigation io telemetry gui)
         endif()
     endif()
 endforeach()
+
+if(BUILD_TESTING AND TARGET aerogrid_navigation AND TARGET aerogrid_io)
+    add_executable(core_flight_test tests/core/CoreFlightTest.cpp)
+    target_link_libraries(core_flight_test PRIVATE aerogrid_core aerogrid_navigation aerogrid_io)
+    target_compile_definitions(core_flight_test PRIVATE SCENARIO_DIR="${PROJECT_SOURCE_DIR}/data/scenarios")
+    add_test(NAME CoreFlightTest COMMAND core_flight_test)
+endif()
+
+if(AEROGRID_BUILD_GUI AND NOT TARGET aerogrid_app)
+    # The current Qt entry point is also used by the interactive test launcher.
+    # Keep the application available without Qt Test or BUILD_TESTING.
+    add_executable(aerogrid_app tests/gui/main.cpp)
+    target_link_libraries(aerogrid_app PRIVATE aerogrid_gui)
+    # main.cpp looks up ../../../data/scenarios relative to the executable.
+    set_target_properties(aerogrid_app PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app/bin/$<CONFIG>")
+    add_custom_command(TARGET aerogrid_app POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${PROJECT_SOURCE_DIR}/data/scenarios" "${CMAKE_BINARY_DIR}/data/scenarios"
+        VERBATIM)
+endif()
 
 if(AEROGRID_BUILD_CORE_DEMO)
     if(NOT TARGET aerogrid_navigation_runtime)

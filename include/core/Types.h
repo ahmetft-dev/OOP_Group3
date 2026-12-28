@@ -161,6 +161,7 @@ struct UAVSnapshot {
     std::optional<CargoDelivery> cargo;
     std::optional<ReconStatus> recon;
     std::optional<std::string> routeIssue;
+    bool landedAtBase = false;
 };
 
 // ==================== WORLD SNAPSHOT ====================

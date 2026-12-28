@@ -355,6 +355,179 @@ void testReplacingRoutePreservesSpeed() {
           "The replacement route should stop only at its goal");
 }
 
+void testAvoidanceCrossesNextLeg() {
+    const auto fly = [](bool blocked, bool shared) {
+        TestUAV uav(exampleSpec());
+        uav.setPlannedPath({{10.0, 19.7}, {50.0, 31.7}});
+        uav.setVelocity({10.0, 0.0});
+        uav.updateWithSteering(0.15, {10.0, 0.0}, true, [blocked](Vec2, Vec2 end) {
+            return !blocked || end.y < 30.0;
+        }, shared);
+        const auto u = uav.getSnapshot();
+        check(near(u.position.x, 11.5), "Rejoining a leg must not apply movement twice.");
+        return u.plannedPath.size();
+    };
+    check(fly(false, false) == 1, "An independent flight can rejoin the crossed outbound leg.");
+    check(fly(true, false) == 2, "A blocked connection must keep the waypoint.");
+    check(fly(false, true) == 2, "A shared mission must retain its coordinated waypoints.");
+}
+
+void testSteeringNearTangent() {
+    auto spec = exampleSpec();
+    spec.position = {714.779, 295.063};
+    spec.maxSpeed = 42.0;
+    TestUAV uav(spec);
+    const auto cruise = [](double angle) { return Vec2{std::cos(angle), std::sin(angle)} * 42.0; };
+    uav.setVelocity(cruise(0.873));
+    uav.updateWithSteering(0.05, cruise(0.877), true, [](Vec2, Vec2 end) {
+        return end.distanceTo({690.0, 340.0}) > 48.0;
+    });
+    const auto u = uav.getSnapshot();
+    check(near(u.headingRad, 0.873) && near(u.speed, 39.0),
+          "Keep the safe heading and brake when a slight turn consumes the remaining stopping room.");
+}
+
+void testAvoidanceReleaseBeforeCorner() {
+    for (double dt : {0.05, 0.025}) {
+        auto spec = exampleSpec();
+        spec.maxSpeed = 50.0;
+        spec.position = {537.58735796, 222.41264204};
+        TestUAV uav(spec);
+        const Vec2 direction = Vec2{1.0, -1.0}.normalized();
+        const Vec2 goal{590.0, 190.0};
+        uav.setPlannedPath({{550.0, 210.0}, {570.0, 210.0}, goal});
+        uav.setVelocity(direction * 37.159324463);
+        auto previous = uav.getSnapshot();
+        for (int i = 0; i < 300 && previous.flightMode != FlightMode::Completed; ++i) {
+            if (i * dt < 0.15) {
+                uav.updateWithSteering(dt, direction * spec.maxSpeed, true, {});
+            } else {
+                uav.updateAlongPath(dt);
+            }
+            const auto next = uav.getSnapshot();
+            check(std::abs(next.speed - previous.speed) <= spec.maxAcceleration * dt + 1e-7,
+                  "Releasing avoidance near a waypoint must not dump the remaining speed.");
+            check(std::abs(std::remainder(next.headingRad - previous.headingRad, 2 * pi)) <=
+                  spec.maxTurnRateRadPerSec * dt + 1e-7, "The corner must respect the heading rate.");
+            previous = next;
+        }
+        check(previous.position.distanceTo(goal) == 0.0 && previous.speed == 0.0 && !previous.landedAtBase,
+              "An ordinary mission should finish at its goal without claiming a landing.");
+    }
+}
+
+void testLateSpeedReductionBeforeTurn() {
+    for (double dt : {0.1, 0.05, 0.025}) {
+        auto spec = exampleSpec();
+        spec.maxSpeed = 42.0;
+        TestUAV uav(spec);
+        const Vec2 corner{30.0, 20.0};
+        const Vec2 goal{50.0, 40.0};
+        uav.setPlannedPath({corner, goal});
+        bool slowed = false;
+        auto previous = uav.getSnapshot();
+        for (int i = 0; i < 300 && previous.flightMode != FlightMode::Completed; ++i) {
+            const Vec2 offset = corner - previous.position;
+            if (previous.plannedPath.size() > 1 &&
+                (slowed || offset.length() < previous.speed * previous.speed / (2 * spec.maxAcceleration))) {
+                uav.updateWithSteering(dt, offset.normalized() * 6.3, false, {});
+                slowed = true;
+            } else {
+                uav.updateAlongPath(dt);
+            }
+            const auto next = uav.getSnapshot();
+            check(std::abs(next.speed - previous.speed) <= spec.maxAcceleration * dt + 1e-7,
+                  "A late speed limit must not discard the braking profile at a turn.");
+            check(std::abs(std::remainder(next.headingRad - previous.headingRad, 2 * pi)) <=
+                  spec.maxTurnRateRadPerSec * dt + 1e-7, "Slowing on an arc must respect the turn rate.");
+            if (slowed && next.plannedPath.size() > 1) {
+                check(next.speed > 0.0 && next.speed <= previous.speed + 1e-7,
+                      "The UAV should slow down without stopping on the arc.");
+            }
+            previous = next;
+        }
+        check(slowed && previous.position.distanceTo(goal) == 0.0 && previous.speed == 0.0,
+              "The UAV should handle the slower command and finish at the goal.");
+    }
+}
+
+void testShortStraightTransition() {
+    auto spec = exampleSpec();
+    spec.maxSpeed = 32;
+    const Vec2 goal = spec.position + Vec2{50, 0};
+    TestUAV uav(spec);
+    uav.setVelocity({6.6, 0});
+    uav.setPlannedPath({uav.transitionWaypoint(), goal});
+    uav.updateAlongPath(0.05);
+    auto before = uav.getSnapshot();
+    check(near(before.speed, 9.6) && before.plannedPath.size() == 2,
+          "The straight transition must be less than one braking distance ahead.");
+    uav.updateWithSteering(0.05, {6.6, 0}, false, {});
+    const auto after = uav.getSnapshot();
+    check(near(after.speed, 6.6) && after.plannedPath.size() == 1 &&
+          near(after.position.x - before.position.x, 0.405),
+          "Brake across a collinear transition without stopping or losing time.");
+}
+
+void testResumeFinalLegFromRest() {
+    for (const double dt : {0.025, 0.05, 0.1}) {
+        const auto spec = exampleSpec();
+        TestUAV uav(spec);
+        const Vec2 goal = spec.position + Vec2{0, 50};
+        uav.setPlannedPath({goal});
+        uav.updateWithSteering(dt, {}, true, {});
+        uav.updateWithSteering(dt, {0, 10}, false, {});
+        const auto turn = uav.getSnapshot();
+        check(turn.position.distanceTo(spec.position) == 0.0 && turn.speed == 0.0 &&
+              near(turn.headingRad, dt * spec.maxTurnRateRadPerSec),
+              "Resuming at rest must not move along the previous heading.");
+        for (int tick = 0; tick < 300 && uav.getFlightMode() != FlightMode::Completed; ++tick) {
+            uav.updateWithSteering(dt, {0, 10}, false, {});
+            check(near(uav.getPosition().x, goal.x), "A resumed final leg must stay on its line.");
+        }
+        check(uav.getPosition().distanceTo(goal) == 0.0 && uav.getSnapshot().speed == 0.0,
+              "Turning in place must still allow a complete arrival.");
+    }
+}
+
+void testArcSpeedAndTimeBudget() {
+    const Vec2 corner{50.0, 20.0};
+    const Vec2 goal{50.0, 60.0};
+    TestUAV uav(exampleSpec());
+    uav.setPlannedPath({corner, goal});
+    uav.updateAlongPath(3.2);
+    const auto before = uav.getSnapshot();
+    check(before.headingRad > 0.0 && near(before.speed, 10.0), "The fixture must start on a 10 m arc.");
+    uav.updateWithSteering(0.1, (corner - before.position).normalized() * 8.0, false, {});
+    const auto slower = uav.getSnapshot();
+    const double ramp = (10.0 - 8.0) / 60.0;
+    const double distance = 9.0 * ramp + 8.0 * (0.1 - ramp);
+    check(near(slower.speed, 8.0) && near((slower.headingRad - before.headingRad) * 10.0, distance),
+          "Arc travel must include the ramp and the remaining time at command speed.");
+    uav.updateAlongPath(0.1);
+    const auto released = uav.getSnapshot();
+    check(near(released.speed, 10.0) &&
+          near((released.headingRad - slower.headingRad) * 10.0, 9.0 * ramp + 10.0 * (0.1 - ramp)),
+          "A temporary steering limit must not permanently slow the arc.");
+
+    const double arcLeft = (pi / 2 - released.headingRad) * 10.0;
+    uav.updateWithSteering(0.05 + ramp + (arcLeft - 9.0 * ramp) / 8.0,
+                           (corner - released.position).normalized() * 8.0, false, {});
+    const auto after = uav.getSnapshot();
+    check(near(after.position.x, 50.0) && near(after.position.y, 30.4) && near(after.speed, 8.0),
+          "Only the last 0.05 s should be spent on the outgoing leg.");
+
+    TestUAV avoiding(exampleSpec());
+    avoiding.setPlannedPath({corner, goal});
+    avoiding.updateAlongPath(3.2);
+    avoiding.updateWithSteering(0.05, {0.0, -10.0}, true, {});
+    check(avoiding.getSnapshot().headingRad < before.headingRad &&
+          avoiding.getFlightMode() == FlightMode::Evading,
+          "Sideways avoidance must release the cached arc immediately.");
+    avoiding.updateWithSteering(0.05, {}, false, {});
+    check(avoiding.getSnapshot().speed < before.speed, "A zero command must request active braking.");
+}
+
 void testFlightBehaviorMotionRequests() {
     const PatrolBehavior patrol;
     const EvadeBehavior evade;
@@ -390,5 +563,12 @@ int main() {
     testWaypointSteeringUsesTighterClearTurn();
     testSharpSteeringReducesSpeed();
     testReplacingRoutePreservesSpeed();
+    testAvoidanceReleaseBeforeCorner();
+    testLateSpeedReductionBeforeTurn();
+    testArcSpeedAndTimeBudget();
+    testShortStraightTransition();
+    testResumeFinalLegFromRest();
+    testSteeringNearTangent();
+    testAvoidanceCrossesNextLeg();
     testFlightBehaviorMotionRequests();
 }

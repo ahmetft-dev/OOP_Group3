@@ -10,6 +10,7 @@ class UAVState {
 public:
     FlightMode mode() const noexcept { return flightMode; }
     bool hasReturnOrder() const noexcept { return returnOrdered; }
+    bool hasReturnedHome() const noexcept;
     bool isStopped() const noexcept;
     bool acceptsSteering() const noexcept;
     FlightMode previewReturnHome(bool atBase) const noexcept;
@@ -27,7 +28,6 @@ public:
     void requestMode(FlightMode mode) noexcept;
 
 private:
-    bool hasReturnedHome() const noexcept;
     bool canOrderReturnHome() const noexcept;
     void transitionTo(FlightMode nextMode) noexcept;
 
