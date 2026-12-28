@@ -125,7 +125,27 @@ void ChartDashboard::updateFromFrame(const RecordedFrame &frame)
 
 void ChartDashboard::updateFromReplayWindow(const TelemetryRecorder &recorder, std::size_t currentIndex)
 {
-    updateFromReplayFrames(recorder.framesUpTo(currentIndex));
+    inReplayView_ = true;
+    replayHistory_.clear();
+
+    const std::size_t total = recorder.frameCount();
+    if (total > 0)
+    {
+        const std::size_t endIdx = std::min(currentIndex, total - 1);
+        for (std::size_t i = 0; i <= endIdx; ++i)
+        {
+            const auto frame = recorder.frameAt(i);
+            if (!frame.has_value() || !std::isfinite(frame->timestampSec))
+            {
+                continue;
+            }
+            appendSampleToHistory(replayHistory_, frame->timestampSec, frame->uavs, true);
+        }
+    }
+
+    ensureValidSelection();
+    syncSelectorItems();
+    rebuildActiveSeries();
 }
 
 void ChartDashboard::updateFromReplayFrames(const std::vector<RecordedFrame> &frames)
@@ -267,17 +287,29 @@ bool ChartDashboard::isInReplayView() const
     return inReplayView_;
 }
 
+QList<QPointF> ChartDashboard::batteryPoints() const
+{
+    return batterySeries_->points();
+}
+
+QList<QPointF> ChartDashboard::speedPoints() const
+{
+    return speedSeries_->points();
+}
+
 void ChartDashboard::syncSelectorItems()
 {
-    QSignalBlocker blocker(uavSelector_);
-    uavSelector_->clear();
-
     const auto &history = activeHistory();
+
+    bool sameIds = (uavSelector_->count() == static_cast<int>(history.size()));
     int activeIdx = -1;
     int idx = 0;
     for (const auto &entry : history)
     {
-        uavSelector_->addItem(QStringLiteral("UAV %1").arg(entry.first), entry.first);
+        if (sameIds && uavSelector_->itemData(idx).toInt() != entry.first)
+        {
+            sameIds = false;
+        }
         if (entry.first == selectedUavId_)
         {
             activeIdx = idx;
@@ -285,7 +317,17 @@ void ChartDashboard::syncSelectorItems()
         ++idx;
     }
 
-    if (activeIdx >= 0)
+    QSignalBlocker blocker(uavSelector_);
+    if (!sameIds)
+    {
+        uavSelector_->clear();
+        for (const auto &entry : history)
+        {
+            uavSelector_->addItem(QStringLiteral("UAV %1").arg(entry.first), entry.first);
+        }
+    }
+
+    if (activeIdx >= 0 && uavSelector_->currentIndex() != activeIdx)
     {
         uavSelector_->setCurrentIndex(activeIdx);
     }
@@ -293,13 +335,12 @@ void ChartDashboard::syncSelectorItems()
 
 void ChartDashboard::rebuildActiveSeries()
 {
-    batterySeries_->clear();
-    speedSeries_->clear();
-
     const auto &history = activeHistory();
     const auto it = history.find(selectedUavId_);
     if (it == history.end() || it->second.empty())
     {
+        batterySeries_->clear();
+        speedSeries_->clear();
         batteryAxisX_->setRange(0.0, 10.0);
         speedAxisX_->setRange(0.0, 10.0);
         speedAxisY_->setRange(0.0, 60.0);
@@ -307,17 +348,25 @@ void ChartDashboard::rebuildActiveSeries()
     }
 
     const auto &samples = it->second;
-    double minT = samples.front().timeSec;
-    double maxT = samples.back().timeSec;
-    double maxSpeed = 10.0;
+    const qsizetype count = static_cast<qsizetype>(samples.size());
+    QList<QPointF> batteryPts;
+    QList<QPointF> speedPts;
+    batteryPts.reserve(count);
+    speedPts.reserve(count);
 
+    double maxSpeed = 10.0;
     for (const auto &pt : samples)
     {
-        batterySeries_->append(pt.timeSec, pt.batteryPct);
-        speedSeries_->append(pt.timeSec, pt.speed);
+        batteryPts.emplace_back(pt.timeSec, pt.batteryPct);
+        speedPts.emplace_back(pt.timeSec, pt.speed);
         maxSpeed = std::max(maxSpeed, pt.speed);
     }
 
+    batterySeries_->replace(batteryPts);
+    speedSeries_->replace(speedPts);
+
+    const double minT = samples.front().timeSec;
+    double maxT = samples.back().timeSec;
     if (maxT <= minT)
     {
         maxT = minT + 1.0;

@@ -5,6 +5,8 @@
 #include <iostream>
 #define REQUIRE_TRUE(expr) do { if (!(expr)) { std::cerr << "CHECK FAILED at " << __FILE__ << ":" << __LINE__ << ": " << #expr << "\n"; std::exit(1); } } while (false)
 #include <iostream>
+#include <filesystem>
+#include <fstream>
 #include <string>
 
 int main()
@@ -236,6 +238,54 @@ int main()
         const bool badLoad = mgr.loadScenarioFromString(mk(R"(,"max_acceleration":-1)"));
         REQUIRE_TRUE(!badLoad && !mgr.lastErrors().empty());
         REQUIRE_TRUE(mgr.hasActiveScenario() && mgr.activeScenario()->uavs.size() == origUavCount);
+    }
+    // Test 10 (JSON Parity 4 Cases + Valid UTF-8/Emoji via loadFromString & loadFromFile)
+    {
+        ScenarioManager mgr;
+        REQUIRE_TRUE(mgr.loadScenario("data/scenarios/demo.json"));
+        const std::size_t origCount = mgr.activeScenario()->uavs.size();
+
+        const auto tmpDir = std::filesystem::temp_directory_path() / "aerogrid_io_parity_test";
+        std::error_code ec;
+        std::filesystem::remove_all(tmpDir, ec);
+        std::filesystem::create_directories(tmpDir, ec);
+
+        auto mkCase = [](const std::string &uavSpeed, const std::string &extra) {
+            return std::string(R"({"version":1,"map":{"width":500,"height":500,"cell_size":10},"base":{"position":{"x":50,"y":50},"comm_range":500},"uavs":[{"id":1,"type":"Recon","position":{"x":60,"y":60},"target":{"x":200,"y":60},"max_speed":)")
+                + uavSpeed + R"(,"battery_pct":100,"comm_range":250}])" + extra + "}";
+        };
+
+        auto checkBoth = [&](const std::string &name, const std::string &payload, bool expectOk) {
+            const auto strRes = loader.loadFromString(payload);
+            REQUIRE_TRUE(strRes.ok() == expectOk);
+            const auto filePath = tmpDir / (name + ".json");
+            {
+                std::ofstream out(filePath, std::ios::binary);
+                out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+            }
+            const auto fileRes = loader.loadFromFile(filePath.string());
+            REQUIRE_TRUE(fileRes.ok() == expectOk);
+            if (!expectOk) {
+                REQUIRE_TRUE(!strRes.errors.empty() && !fileRes.errors.empty());
+                REQUIRE_TRUE(!mgr.loadScenario(filePath.string()));
+                REQUIRE_TRUE(mgr.hasActiveScenario() && mgr.activeScenario()->uavs.size() == origCount);
+            }
+            return fileRes;
+        };
+
+        checkBoth("bad_radius_obs", mkCase("15", R"(,"obstacles":[{"id":"o1","shape":"Rectangle","position":{"x":200,"y":200},"width":40,"height":30,"radius":"wrong"}])"), false);
+        checkBoth("bad_radius_nfz", mkCase("15", R"(,"no_fly_zones":[{"id":"n1","shape":"Rectangle","position":{"x":200,"y":200},"width":40,"height":30,"radius":"wrong"}])"), false);
+        checkBoth("valid_zero_radius", mkCase("15", R"(,"obstacles":[{"id":"o1","shape":"Rectangle","position":{"x":200,"y":200},"width":40,"height":30,"radius":0.0}])"), true);
+        checkBoth("huge_num", mkCase("1" + std::string(400, '0'), ""), false);
+        checkBoth("bad_surrogate", mkCase("15", R"(,"radar_zones":[{"id":"radar_\uD800","center":{"x":300,"y":300},"radius":20,"cost":1.0}])"), false);
+        checkBoth("invalid_utf8_ff", mkCase("15", std::string(R"(,"radar_zones":[{"id":"radar_)") + std::string(1, '\xFF') + R"(","center":{"x":300,"y":300},"radius":20,"cost":1.0}])"), false);
+        checkBoth("invalid_utf8_overlong", mkCase("15", std::string(R"(,"radar_zones":[{"id":"radar_)") + "\xC0\xAF" + R"(","center":{"x":300,"y":300},"radius":20,"cost":1.0}])"), false);
+        checkBoth("invalid_utf8_surr", mkCase("15", std::string(R"(,"radar_zones":[{"id":"radar_)") + "\xED\xA0\x80" + R"(","center":{"x":300,"y":300},"radius":20,"cost":1.0}])"), false);
+
+        const auto validRes = checkBoth("valid_utf8_emoji", mkCase("15", R"(,"radar_zones":[{"id":"radar_\u015f\uD83D\uDE80","center":{"x":300,"y":300},"radius":20,"cost":1.0}])"), true);
+        REQUIRE_TRUE(validRes.scenario->radarZones[0].id == "radar_\xC5\x9F\xF0\x9F\x9A\x80");
+
+        std::filesystem::remove_all(tmpDir, ec);
     }
     std::cout << "All ScenarioLoader & ScenarioManager tests passed!\n";
     return 0;

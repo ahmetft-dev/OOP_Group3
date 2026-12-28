@@ -4,6 +4,8 @@
 #include "core/Types.h"
 #include "telemetry/RecordedFrame.h"
 
+#include <QList>
+#include <QPointF>
 #include <QWidget>
 #include <cstddef>
 #include <deque>
@@ -36,6 +38,8 @@ public:
     int selectedUavId() const;
     int batteryPointCount() const;
     int speedPointCount() const;
+    QList<QPointF> batteryPoints() const;
+    QList<QPointF> speedPoints() const;
     bool isInReplayView() const;
 
 signals:

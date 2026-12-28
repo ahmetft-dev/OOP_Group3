@@ -10,7 +10,30 @@ VALID_FORMATIONS = {"None", "V", "Circle"}
 
 
 def is_num(v) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        return False
+    try:
+        return math.isfinite(float(v))
+    except OverflowError:
+        return False
+
+
+def has_lone_surrogate(s: str) -> bool:
+    return any(0xD800 <= ord(ch) <= 0xDFFF for ch in s)
+
+
+def check_surrogates(obj: object, path: str, errors: list[str]) -> None:
+    if isinstance(obj, str):
+        if has_lone_surrogate(obj):
+            errors.append(f"{path}: contains unpaired UTF-16 surrogate")
+    elif isinstance(obj, list):
+        for idx, item in enumerate(obj):
+            check_surrogates(item, f"{path}[{idx}]", errors)
+    elif isinstance(obj, dict):
+        for k, val in obj.items():
+            if isinstance(k, str) and has_lone_surrogate(k):
+                errors.append(f"{path}: key contains unpaired UTF-16 surrogate")
+            check_surrogates(val, f"{path}.{k}", errors)
 
 
 INT32_MIN = -2147483648
@@ -48,6 +71,7 @@ def point_blocked(x: float, y: float, hard_zones: list) -> bool:
 
 def validate_scenario(data: object) -> list[str]:
     errors: list[str] = []
+    check_surrogates(data, "root", errors)
     if not isinstance(data, dict):
         return ["root: expected a JSON object"]
 
@@ -105,6 +129,9 @@ def validate_scenario(data: object) -> list[str]:
             else:
                 all_zone_ids.add(zid)
             shape = z.get("shape")
+            for dim_key in ("width", "height", "radius"):
+                if dim_key in z and z[dim_key] is not None and not is_num(z[dim_key]):
+                    errors.append(f"{ctx}.{dim_key}: must be a finite number")
             if not isinstance(shape, str) or shape not in VALID_SHAPES:
                 errors.append(f"{ctx}.shape: invalid shape ({shape!r})")
             pos = z.get("position")

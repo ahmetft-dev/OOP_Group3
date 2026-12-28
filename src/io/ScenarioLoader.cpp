@@ -380,6 +380,42 @@ namespace
         }
     };
 
+    bool isValidUtf8(const std::string &s, std::size_t &badOffset)
+    {
+        std::size_t i = 0;
+        const std::size_t n = s.size();
+        while (i < n)
+        {
+            const unsigned char c0 = static_cast<unsigned char>(s[i]);
+            if (c0 <= 0x7Fu) { ++i; continue; }
+            if (c0 >= 0xC2u && c0 <= 0xDFu) {
+                if (i + 1 >= n || (static_cast<unsigned char>(s[i + 1]) & 0xC0u) != 0x80u) { badOffset = i; return false; }
+                i += 2; continue;
+            }
+            if (c0 >= 0xE0u && c0 <= 0xEFu) {
+                if (i + 2 >= n) { badOffset = i; return false; }
+                const unsigned char c1 = static_cast<unsigned char>(s[i + 1]);
+                const unsigned char c2 = static_cast<unsigned char>(s[i + 2]);
+                if ((c1 & 0xC0u) != 0x80u || (c2 & 0xC0u) != 0x80u) { badOffset = i; return false; }
+                if (c0 == 0xE0u && c1 < 0xA0u) { badOffset = i; return false; }
+                if (c0 == 0xEDu && c1 >= 0xA0u) { badOffset = i; return false; }
+                i += 3; continue;
+            }
+            if (c0 >= 0xF0u && c0 <= 0xF4u) {
+                if (i + 3 >= n) { badOffset = i; return false; }
+                const unsigned char c1 = static_cast<unsigned char>(s[i + 1]);
+                const unsigned char c2 = static_cast<unsigned char>(s[i + 2]);
+                const unsigned char c3 = static_cast<unsigned char>(s[i + 3]);
+                if ((c1 & 0xC0u) != 0x80u || (c2 & 0xC0u) != 0x80u || (c3 & 0xC0u) != 0x80u) { badOffset = i; return false; }
+                if (c0 == 0xF0u && c1 < 0x90u) { badOffset = i; return false; }
+                if (c0 == 0xF4u && c1 > 0x8Fu) { badOffset = i; return false; }
+                i += 4; continue;
+            }
+            badOffset = i;
+            return false;
+        }
+        return true;
+    }
     const JsonValue *findField(const JsonObject &obj, const std::string &key)
     {
         const auto it = obj.find(key);
@@ -514,7 +550,7 @@ namespace
 
 ScenarioLoadResult ScenarioLoader::loadFromFile(const std::string &filePath) const
 {
-    std::ifstream file(filePath);
+    std::ifstream file(filePath, std::ios::binary);
     if (!file.is_open())
     {
         return {std::nullopt, {"Failed to open scenario file: " + filePath}};
@@ -527,6 +563,13 @@ ScenarioLoadResult ScenarioLoader::loadFromFile(const std::string &filePath) con
 
 ScenarioLoadResult ScenarioLoader::loadFromString(const std::string &jsonText) const
 {
+    std::size_t badUtf8Offset = 0;
+    if (!isValidUtf8(jsonText, badUtf8Offset))
+    {
+        ScenarioLoadResult result;
+        result.errors.push_back("Invalid UTF-8 byte sequence at byte offset " + std::to_string(badUtf8Offset));
+        return result;
+    }
     JsonValue rootVal;
     std::string parseError;
     JsonParser parser(jsonText);
