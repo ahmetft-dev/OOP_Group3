@@ -140,6 +140,42 @@ namespace
             return false;
         }
 
+        bool parseHex4(unsigned int &value)
+        {
+            if (pos_ + 4 > text_.size()) return false;
+            unsigned int v = 0;
+            for (int i = 0; i < 4; ++i)
+            {
+                const char h = text_[pos_++];
+                v <<= 4;
+                if (h >= '0' && h <= '9') v |= static_cast<unsigned int>(h - '0');
+                else if (h >= 'a' && h <= 'f') v |= static_cast<unsigned int>(h - 'a' + 10);
+                else if (h >= 'A' && h <= 'F') v |= static_cast<unsigned int>(h - 'A' + 10);
+                else return false;
+            }
+            value = v;
+            return true;
+        }
+
+        static void appendUtf8(std::string &out, unsigned int cp)
+        {
+            if (cp <= 0x7Fu) {
+                out.push_back(static_cast<char>(cp));
+            } else if (cp <= 0x7FFu) {
+                out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+                out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+            } else if (cp <= 0xFFFFu) {
+                out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+                out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+                out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+            } else {
+                out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+                out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+                out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+                out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+            }
+        }
+
         bool parseString(std::string &out, std::string &error)
         {
             if (!consume('"'))
@@ -151,9 +187,11 @@ namespace
             while (pos_ < text_.size())
             {
                 const char c = text_[pos_++];
-                if (c == '"')
+                if (c == '"') return true;
+                if (static_cast<unsigned char>(c) < 0x20u)
                 {
-                    return true;
+                    error = "Unescaped control character in string at position " + std::to_string(pos_ - 1);
+                    return false;
                 }
                 if (c == '\\')
                 {
@@ -165,32 +203,41 @@ namespace
                     const char esc = text_[pos_++];
                     switch (esc)
                     {
-                    case '"':
-                        out.push_back('"');
+                    case '"':  out.push_back('"');  break;
+                    case '\\': out.push_back('\\'); break;
+                    case '/':  out.push_back('/');  break;
+                    case 'b':  out.push_back('\b'); break;
+                    case 'f':  out.push_back('\f'); break;
+                    case 'n':  out.push_back('\n'); break;
+                    case 'r':  out.push_back('\r'); break;
+                    case 't':  out.push_back('\t'); break;
+                    case 'u':
+                    {
+                        unsigned int u1 = 0;
+                        if (!parseHex4(u1)) { error = "Invalid \\u escape sequence"; return false; }
+                        if (u1 >= 0xDC00u && u1 <= 0xDFFFu) { error = "Unexpected low surrogate in \\u escape"; return false; }
+                        unsigned int cp = u1;
+                        if (u1 >= 0xD800u && u1 <= 0xDBFFu)
+                        {
+                            if (pos_ + 2 > text_.size() || text_[pos_] != '\\' || text_[pos_ + 1] != 'u')
+                            {
+                                error = "Missing low surrogate after high surrogate";
+                                return false;
+                            }
+                            pos_ += 2;
+                            unsigned int u2 = 0;
+                            if (!parseHex4(u2) || u2 < 0xDC00u || u2 > 0xDFFFu)
+                            {
+                                error = "Invalid low surrogate in \\u escape";
+                                return false;
+                            }
+                            cp = 0x10000u + (((u1 - 0xD800u) << 10) | (u2 - 0xDC00u));
+                        }
+                        appendUtf8(out, cp);
                         break;
-                    case '\\':
-                        out.push_back('\\');
-                        break;
-                    case '/':
-                        out.push_back('/');
-                        break;
-                    case 'b':
-                        out.push_back('\b');
-                        break;
-                    case 'f':
-                        out.push_back('\f');
-                        break;
-                    case 'n':
-                        out.push_back('\n');
-                        break;
-                    case 'r':
-                        out.push_back('\r');
-                        break;
-                    case 't':
-                        out.push_back('\t');
-                        break;
+                    }
                     default:
-                        error = "Unsupported escape sequence at position " + std::to_string(pos_);
+                        error = "Invalid escape sequence '\\" + std::string(1, esc) + "'";
                         return false;
                     }
                 }
@@ -205,19 +252,61 @@ namespace
 
         bool parseNumber(JsonValue &out, std::string &error)
         {
-            const char *start = text_.c_str() + pos_;
-            char *endPtr = nullptr;
-            const double val = std::strtod(start, &endPtr);
-            if (endPtr == start || !std::isfinite(val))
+            const std::size_t numStart = pos_;
+            std::size_t p = pos_;
+            if (p < text_.size() && text_[p] == '-') ++p;
+            if (p >= text_.size()) { error = "Invalid number at position " + std::to_string(numStart); return false; }
+            if (text_[p] == '0')
             {
-                error = "Invalid number at position " + std::to_string(pos_);
+                ++p;
+                if (p < text_.size() && std::isdigit(static_cast<unsigned char>(text_[p])))
+                {
+                    error = "Leading zeros are not allowed in JSON numbers at position " + std::to_string(numStart);
+                    return false;
+                }
+            }
+            else if (text_[p] >= '1' && text_[p] <= '9')
+            {
+                while (p < text_.size() && std::isdigit(static_cast<unsigned char>(text_[p]))) ++p;
+            }
+            else
+            {
+                error = "Invalid number at position " + std::to_string(numStart);
                 return false;
             }
-            pos_ += static_cast<std::size_t>(endPtr - start);
+            if (p < text_.size() && text_[p] == '.')
+            {
+                ++p;
+                if (p >= text_.size() || !std::isdigit(static_cast<unsigned char>(text_[p])))
+                {
+                    error = "Expected digit after decimal point at position " + std::to_string(p);
+                    return false;
+                }
+                while (p < text_.size() && std::isdigit(static_cast<unsigned char>(text_[p]))) ++p;
+            }
+            if (p < text_.size() && (text_[p] == 'e' || text_[p] == 'E'))
+            {
+                ++p;
+                if (p < text_.size() && (text_[p] == '+' || text_[p] == '-')) ++p;
+                if (p >= text_.size() || !std::isdigit(static_cast<unsigned char>(text_[p])))
+                {
+                    error = "Expected digit in exponent at position " + std::to_string(p);
+                    return false;
+                }
+                while (p < text_.size() && std::isdigit(static_cast<unsigned char>(text_[p]))) ++p;
+            }
+            const std::string token = text_.substr(numStart, p - numStart);
+            char *endPtr = nullptr;
+            const double val = std::strtod(token.c_str(), &endPtr);
+            if (endPtr != token.c_str() + token.size() || !std::isfinite(val))
+            {
+                error = "Invalid or non-finite number at position " + std::to_string(numStart);
+                return false;
+            }
+            pos_ = p;
             out.data = val;
             return true;
         }
-
         bool parseArray(JsonValue &out, std::string &error)
         {
             consume('[');
@@ -291,6 +380,42 @@ namespace
         }
     };
 
+    bool isValidUtf8(const std::string &s, std::size_t &badOffset)
+    {
+        std::size_t i = 0;
+        const std::size_t n = s.size();
+        while (i < n)
+        {
+            const unsigned char c0 = static_cast<unsigned char>(s[i]);
+            if (c0 <= 0x7Fu) { ++i; continue; }
+            if (c0 >= 0xC2u && c0 <= 0xDFu) {
+                if (i + 1 >= n || (static_cast<unsigned char>(s[i + 1]) & 0xC0u) != 0x80u) { badOffset = i; return false; }
+                i += 2; continue;
+            }
+            if (c0 >= 0xE0u && c0 <= 0xEFu) {
+                if (i + 2 >= n) { badOffset = i; return false; }
+                const unsigned char c1 = static_cast<unsigned char>(s[i + 1]);
+                const unsigned char c2 = static_cast<unsigned char>(s[i + 2]);
+                if ((c1 & 0xC0u) != 0x80u || (c2 & 0xC0u) != 0x80u) { badOffset = i; return false; }
+                if (c0 == 0xE0u && c1 < 0xA0u) { badOffset = i; return false; }
+                if (c0 == 0xEDu && c1 >= 0xA0u) { badOffset = i; return false; }
+                i += 3; continue;
+            }
+            if (c0 >= 0xF0u && c0 <= 0xF4u) {
+                if (i + 3 >= n) { badOffset = i; return false; }
+                const unsigned char c1 = static_cast<unsigned char>(s[i + 1]);
+                const unsigned char c2 = static_cast<unsigned char>(s[i + 2]);
+                const unsigned char c3 = static_cast<unsigned char>(s[i + 3]);
+                if ((c1 & 0xC0u) != 0x80u || (c2 & 0xC0u) != 0x80u || (c3 & 0xC0u) != 0x80u) { badOffset = i; return false; }
+                if (c0 == 0xF0u && c1 < 0x90u) { badOffset = i; return false; }
+                if (c0 == 0xF4u && c1 > 0x8Fu) { badOffset = i; return false; }
+                i += 4; continue;
+            }
+            badOffset = i;
+            return false;
+        }
+        return true;
+    }
     const JsonValue *findField(const JsonObject &obj, const std::string &key)
     {
         const auto it = obj.find(key);
@@ -425,7 +550,7 @@ namespace
 
 ScenarioLoadResult ScenarioLoader::loadFromFile(const std::string &filePath) const
 {
-    std::ifstream file(filePath);
+    std::ifstream file(filePath, std::ios::binary);
     if (!file.is_open())
     {
         return {std::nullopt, {"Failed to open scenario file: " + filePath}};
@@ -438,6 +563,13 @@ ScenarioLoadResult ScenarioLoader::loadFromFile(const std::string &filePath) con
 
 ScenarioLoadResult ScenarioLoader::loadFromString(const std::string &jsonText) const
 {
+    std::size_t badUtf8Offset = 0;
+    if (!isValidUtf8(jsonText, badUtf8Offset))
+    {
+        ScenarioLoadResult result;
+        result.errors.push_back("Invalid UTF-8 byte sequence at byte offset " + std::to_string(badUtf8Offset));
+        return result;
+    }
     JsonValue rootVal;
     std::string parseError;
     JsonParser parser(jsonText);
@@ -462,6 +594,7 @@ ScenarioLoadResult ScenarioLoader::loadFromString(const std::string &jsonText) c
     if (const JsonValue *seedVal = findField(root, "seed"); seedVal && !seedVal->isNull())
     {
         if (!seedVal->isNumber() || seedVal->asNumber() < 0.0 ||
+            seedVal->asNumber() > static_cast<double>(std::numeric_limits<unsigned int>::max()) ||
             std::floor(seedVal->asNumber()) != seedVal->asNumber())
         {
             errors.push_back("root: 'seed' must be a non-negative integer");
@@ -622,6 +755,92 @@ ScenarioLoadResult ScenarioLoader::loadFromString(const std::string &jsonText) c
                 readDouble(rObj, "radius", tz.radius, ctx, errors);
                 readDouble(rObj, "cost", tz.cost, ctx, errors);
                 scenario.radarZones.push_back(std::move(tz));
+            }
+        }
+    }
+
+    // mission_events (optional sequential one-shot target triggers)
+    if (const JsonValue *evVal = findField(root, "mission_events"); evVal && !evVal->isNull())
+    {
+        if (!evVal->isArray())
+        {
+            errors.push_back("root: 'mission_events' must be an array");
+        }
+        else
+        {
+            const auto &arr = evVal->asArray();
+            for (std::size_t i = 0; i < arr.size(); ++i)
+            {
+                const std::string ctx = "mission_events[" + std::to_string(i) + "]";
+                if (!arr[i].isObject())
+                {
+                    errors.push_back(ctx + ": must be an object");
+                    continue;
+                }
+                const auto &eObj = arr[i].asObject();
+                MissionEvent ev;
+                readString(eObj, "id", ev.id, ctx, errors);
+
+                const JsonValue *whenVal = findField(eObj, "when");
+                if (!whenVal || !whenVal->isObject())
+                {
+                    errors.push_back(ctx + ": missing or invalid 'when' object");
+                }
+                else
+                {
+                    const auto &wObj = whenVal->asObject();
+                    const std::string wCtx = ctx + ".when";
+                    if (findField(wObj, "uavId"))
+                        readInt(wObj, "uavId", ev.when.uavId, wCtx, errors);
+                    else
+                        readInt(wObj, "uav_id", ev.when.uavId, wCtx, errors);
+
+                    std::string axisStr;
+                    if (readString(wObj, "axis", axisStr, wCtx, errors))
+                    {
+                        if (axisStr == "x")
+                            ev.when.axis = MissionTriggerAxis::X;
+                        else if (axisStr == "y")
+                            ev.when.axis = MissionTriggerAxis::Y;
+                        else
+                            errors.push_back(wCtx + ": invalid axis '" + axisStr + "' (expected 'x' or 'y')");
+                    }
+
+                    if (findField(wObj, "atLeast"))
+                        readDouble(wObj, "atLeast", ev.when.atLeast, wCtx, errors);
+                    else
+                        readDouble(wObj, "at_least", ev.when.atLeast, wCtx, errors);
+                }
+
+                const JsonValue *tVal = findField(eObj, "targets");
+                if (!tVal || !tVal->isArray())
+                {
+                    errors.push_back(ctx + ": missing or invalid 'targets' array");
+                }
+                else
+                {
+                    const auto &tArr = tVal->asArray();
+                    for (std::size_t j = 0; j < tArr.size(); ++j)
+                    {
+                        const std::string tCtx = ctx + ".targets[" + std::to_string(j) + "]";
+                        if (!tArr[j].isObject())
+                        {
+                            errors.push_back(tCtx + ": must be an object");
+                            continue;
+                        }
+                        const auto &tObj = tArr[j].asObject();
+                        MissionTargetUpdate tu;
+                        if (findField(tObj, "id"))
+                            readInt(tObj, "id", tu.uavId, tCtx, errors);
+                        else
+                            readInt(tObj, "uav_id", tu.uavId, tCtx, errors);
+                        readDouble(tObj, "x", tu.target.x, tCtx, errors);
+                        readDouble(tObj, "y", tu.target.y, tCtx, errors);
+                        ev.targets.push_back(tu);
+                    }
+                }
+
+                scenario.missionEvents.push_back(std::move(ev));
             }
         }
     }

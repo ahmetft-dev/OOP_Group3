@@ -1,7 +1,9 @@
 #include "telemetry/ReplayController.h"
 #include "telemetry/TelemetryRecorder.h"
 
-#include <cassert>
+#include <cstdlib>
+#include <iostream>
+#define REQUIRE_TRUE(expr) do { if (!(expr)) { std::cerr << "CHECK FAILED at " << __FILE__ << ":" << __LINE__ << ": " << #expr << "\n"; std::exit(1); } } while (false)
 #include <iostream>
 
 static WorldSnapshot makeSnapshot(double simTimeSec, int uavId, double x, double battery)
@@ -26,9 +28,9 @@ int main()
         TelemetryRecorder rec(0.5, 100);
         ReplayController replay(rec);
 
-        assert(!replay.enterReplay());
-        assert(!replay.isInReplayMode());
-        assert(!replay.currentFrame().has_value());
+        REQUIRE_TRUE(!replay.enterReplay());
+        REQUIRE_TRUE(!replay.isInReplayMode());
+        REQUIRE_TRUE(!replay.currentFrame().has_value());
         std::cout << "[PASS] Empty recorder rejects enterReplay\n";
     }
 
@@ -44,27 +46,27 @@ int main()
     // Test 2: enterReplay, seek (gecerli + gecersiz), stepForward ve stepBackward
     {
         ReplayController replay(rec);
-        assert(replay.enterReplay());
-        assert(replay.isInReplayMode());
-        assert(replay.totalFrames() == 4);
-        assert(replay.currentIndex() == 0);
-        assert(replay.currentFrame()->timestampSec == 0.0);
+        REQUIRE_TRUE(replay.enterReplay());
+        REQUIRE_TRUE(replay.isInReplayMode());
+        REQUIRE_TRUE(replay.totalFrames() == 4);
+        REQUIRE_TRUE(replay.currentIndex() == 0);
+        REQUIRE_TRUE(replay.currentFrame()->timestampSec == 0.0);
 
-        assert(replay.seek(2));
-        assert(replay.currentIndex() == 2);
-        assert(replay.currentFrame()->timestampSec == 1.0);
-        assert(replay.currentFrame()->uavs[0].position.x == 30.0);
+        REQUIRE_TRUE(replay.seek(2));
+        REQUIRE_TRUE(replay.currentIndex() == 2);
+        REQUIRE_TRUE(replay.currentFrame()->timestampSec == 1.0);
+        REQUIRE_TRUE(replay.currentFrame()->uavs[0].position.x == 30.0);
 
-        assert(!replay.seek(99)); // Sinir disi reddedilmeli
-        assert(replay.currentIndex() == 2);
+        REQUIRE_TRUE(!replay.seek(99)); // Sinir disi reddedilmeli
+        REQUIRE_TRUE(replay.currentIndex() == 2);
 
-        assert(replay.stepBackward());
-        assert(replay.currentIndex() == 1);
-        assert(replay.stepForward());
-        assert(replay.currentIndex() == 2);
+        REQUIRE_TRUE(replay.stepBackward());
+        REQUIRE_TRUE(replay.currentIndex() == 1);
+        REQUIRE_TRUE(replay.stepForward());
+        REQUIRE_TRUE(replay.currentIndex() == 2);
 
         replay.seek(0);
-        assert(!replay.stepBackward()); // 0'in gerisine gidemez
+        REQUIRE_TRUE(!replay.stepBackward()); // 0'in gerisine gidemez
         std::cout << "[PASS] enterReplay, seek, stepForward, stepBackward\n";
     }
 
@@ -73,25 +75,25 @@ int main()
         ReplayController replay(rec);
         replay.enterReplay();
         replay.play();
-        assert(replay.isPlaying());
+        REQUIRE_TRUE(replay.isPlaying());
 
-        assert(replay.advance()); // 0 -> 1
-        assert(replay.advance()); // 1 -> 2
-        assert(replay.advance()); // 2 -> 3 (son kare)
-        assert(replay.currentIndex() == 3);
+        REQUIRE_TRUE(replay.advance()); // 0 -> 1
+        REQUIRE_TRUE(replay.advance()); // 1 -> 2
+        REQUIRE_TRUE(replay.advance()); // 2 -> 3 (son kare)
+        REQUIRE_TRUE(replay.currentIndex() == 3);
 
         // Son karedeyken advance false donmeli ve otomatik duraklamali
-        assert(!replay.advance());
-        assert(!replay.isPlaying());
+        REQUIRE_TRUE(!replay.advance());
+        REQUIRE_TRUE(!replay.isPlaying());
 
         // Son karedeyken tekrar play denirse 0. kareye donup baslamali
         replay.play();
-        assert(replay.isPlaying());
-        assert(replay.currentIndex() == 0);
+        REQUIRE_TRUE(replay.isPlaying());
+        REQUIRE_TRUE(replay.currentIndex() == 0);
 
         replay.pause();
-        assert(!replay.isPlaying());
-        assert(!replay.advance());
+        REQUIRE_TRUE(!replay.isPlaying());
+        REQUIRE_TRUE(!replay.advance());
         std::cout << "[PASS] play, pause, advance, auto-stop at end\n";
     }
 
@@ -101,21 +103,44 @@ int main()
         replay.enterReplay();
 
         replay.setPlaybackSpeed(0.1);
-        assert(replay.playbackSpeed() == 0.25);
+        REQUIRE_TRUE(replay.playbackSpeed() == 0.25);
 
         replay.setPlaybackSpeed(10.0);
-        assert(replay.playbackSpeed() == 4.0);
+        REQUIRE_TRUE(replay.playbackSpeed() == 4.0);
 
         replay.setPlaybackSpeed(2.0);
-        assert(replay.playbackSpeed() == 2.0);
+        REQUIRE_TRUE(replay.playbackSpeed() == 2.0);
 
         replay.exitReplay();
-        assert(!replay.isInReplayMode());
-        assert(!replay.isPlaying());
-        assert(!replay.currentFrame().has_value());
+        REQUIRE_TRUE(!replay.isInReplayMode());
+        REQUIRE_TRUE(!replay.isPlaying());
+        REQUIRE_TRUE(!replay.currentFrame().has_value());
         std::cout << "[PASS] Playback speed clamping and exitReplay\n";
     }
 
+    // Test D4: advanceBy elapsed-time contract at 0.25x, 1.0x, and 4.0x
+    {
+        TelemetryRecorder rec(0.1, 3600);
+        rec.startRecording();
+        for (int i = 0; i <= 200; ++i) { // 0.0 -> 20.0 s
+            WorldSnapshot s;
+            s.simTimeSec = i * 0.1;
+            UAVSnapshot u; u.id = 1; u.batteryPct = 100.0;
+            s.uavs.push_back(u);
+            rec.recordIfDue(s);
+        }
+        ReplayController rc(rec);
+        for (auto [speed, expectedT] : std::vector<std::pair<double, double>>{{0.25, 1.0}, {1.0, 4.0}, {4.0, 16.0}}) {
+            REQUIRE_TRUE(rc.enterReplay());
+            rc.setPlaybackSpeed(speed);
+            rc.play();
+            for (int tick = 0; tick < 40; ++tick) { // 4.0 s real elapsed
+                rc.advanceBy(0.1);
+            }
+            REQUIRE_TRUE(std::abs(rc.currentFrame()->timestampSec - expectedT) < 0.15);
+            REQUIRE_TRUE(std::abs(rc.playbackTimeSec() - expectedT) < 1e-6);
+        }
+    }
     std::cout << "All ReplayController tests passed!\n";
     return 0;
 }

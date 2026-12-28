@@ -19,6 +19,7 @@ bool ReplayController::enterReplay()
     inReplayMode_ = true;
     playing_ = false;
     currentIndex_ = 0;
+    playbackTimeSec_ = recorder_.frameAt(0)->timestampSec;
     return true;
 }
 
@@ -44,6 +45,7 @@ void ReplayController::play()
     if (currentIndex_ + 1 >= count)
     {
         currentIndex_ = 0;
+        playbackTimeSec_ = recorder_.frameAt(0)->timestampSec;
     }
     playing_ = true;
 }
@@ -66,6 +68,7 @@ bool ReplayController::seek(std::size_t frameIndex)
     }
 
     currentIndex_ = frameIndex;
+    if (auto f = recorder_.frameAt(currentIndex_)) playbackTimeSec_ = f->timestampSec;
     return true;
 }
 
@@ -79,6 +82,7 @@ bool ReplayController::stepForward()
     }
 
     ++currentIndex_;
+    if (auto f = recorder_.frameAt(currentIndex_)) playbackTimeSec_ = f->timestampSec;
     return true;
 }
 
@@ -90,6 +94,7 @@ bool ReplayController::stepBackward()
     }
 
     --currentIndex_;
+    if (auto f = recorder_.frameAt(currentIndex_)) playbackTimeSec_ = f->timestampSec;
     return true;
 }
 
@@ -101,6 +106,48 @@ bool ReplayController::advance()
     }
 
     return stepForward();
+}
+
+bool ReplayController::advanceBy(double realElapsedSec)
+{
+    if (!inReplayMode_ || !playing_ || !std::isfinite(realElapsedSec) || realElapsedSec <= 0.0)
+    {
+        return false;
+    }
+    const std::size_t count = recorder_.frameCount();
+    if (count == 0 || currentIndex_ + 1 >= count)
+    {
+        playing_ = false;
+        return false;
+    }
+
+    const std::size_t prevIndex = currentIndex_;
+    playbackTimeSec_ += realElapsedSec * playbackSpeed_;
+
+    while (currentIndex_ + 1 < count)
+    {
+        const auto next = recorder_.frameAt(currentIndex_ + 1);
+        if (!next.has_value() || next->timestampSec > playbackTimeSec_ + 1e-9)
+        {
+            break;
+        }
+        ++currentIndex_;
+    }
+
+    if (currentIndex_ + 1 >= count)
+    {
+        if (const auto last = recorder_.frameAt(count - 1))
+        {
+            playbackTimeSec_ = last->timestampSec;
+        }
+        playing_ = false;
+    }
+    return currentIndex_ != prevIndex;
+}
+
+double ReplayController::playbackTimeSec() const
+{
+    return playbackTimeSec_;
 }
 
 void ReplayController::setPlaybackSpeed(double speed)

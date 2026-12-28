@@ -1,0 +1,174 @@
+{
+    "version":  1,
+    "map":  {
+                "width":  1400,
+                "height":  1300,
+                "cell_size":  10
+            },
+    "base":  {
+                 "position":  {
+                                  "x":  50,
+                                  "y":  50
+                              },
+                 "comm_range":  2000
+             },
+    "uavs":  [
+                 {
+                     "id":  1,
+                     "type":  "Recon",
+                     "position":  {
+                                      "x":  400,
+                                      "y":  400
+                                  },
+                     "max_speed":  22,
+                     "battery_pct":  100,
+                     "comm_range":  2000,
+                     "target":  {
+                                    "x":  1050,
+                                    "y":  400
+                                }
+                 },
+                 {
+                     "id":  2,
+                     "type":  "Recon",
+                     "position":  {
+                                      "x":  358.85503233952687,
+                                      "y":  456.63118960624632
+                                  },
+                     "max_speed":  22,
+                     "battery_pct":  100,
+                     "comm_range":  2000,
+                     "target":  {
+                                    "x":  1050,
+                                    "y":  400
+                                }
+                 },
+                 {
+                     "id":  3,
+                     "type":  "Recon",
+                     "position":  {
+                                      "x":  292.28107619886612,
+                                      "y":  435
+                                  },
+                     "max_speed":  22,
+                     "battery_pct":  100,
+                     "comm_range":  2000,
+                     "target":  {
+                                    "x":  1050,
+                                    "y":  400
+                                }
+                 },
+                 {
+                     "id":  4,
+                     "type":  "Recon",
+                     "position":  {
+                                      "x":  292.28107619886612,
+                                      "y":  365
+                                  },
+                     "max_speed":  22,
+                     "battery_pct":  100,
+                     "comm_range":  2000,
+                     "target":  {
+                                    "x":  1050,
+                                    "y":  400
+                                }
+                 },
+                 {
+                     "id":  5,
+                     "type":  "Recon",
+                     "position":  {
+                                      "x":  358.85503233952687,
+                                      "y":  343.36881039375368
+                                  },
+                     "max_speed":  22,
+                     "battery_pct":  100,
+                     "comm_range":  2000,
+                     "target":  {
+                                    "x":  1050,
+                                    "y":  400
+                                }
+                 }
+             ],
+    "obstacles":  [
+
+                  ],
+    "radar_zones":  [
+
+                    ],
+    "no_fly_zones":  [
+
+                     ],
+    "formation":  "Circle",
+    "mission_events":  [
+                           {
+                               "id":  "turn",
+                               "when":  {
+                                            "uavId":  1,
+                                            "axis":  "x",
+                                            "atLeast":  680
+                                        },
+                               "targets":  [
+                                               {
+                                                   "id":  1,
+                                                   "x":  720,
+                                                   "y":  1100
+                                               },
+                                               {
+                                                   "id":  2,
+                                                   "x":  720,
+                                                   "y":  1100
+                                               },
+                                               {
+                                                   "id":  3,
+                                                   "x":  720,
+                                                   "y":  1100
+                                               },
+                                               {
+                                                   "id":  4,
+                                                   "x":  720,
+                                                   "y":  1100
+                                               },
+                                               {
+                                                   "id":  5,
+                                                   "x":  720,
+                                                   "y":  1100
+                                               }
+                                           ]
+                           },
+                           {
+                               "id":  "split",
+                               "when":  {
+                                            "uavId":  1,
+                                            "axis":  "y",
+                                            "atLeast":  755
+                                        },
+                               "targets":  [
+                                               {
+                                                   "id":  1,
+                                                   "x":  1150,
+                                                   "y":  990
+                                               },
+                                               {
+                                                   "id":  2,
+                                                   "x":  1010,
+                                                   "y":  1100
+                                               },
+                                               {
+                                                   "id":  3,
+                                                   "x":  850,
+                                                   "y":  1100
+                                               },
+                                               {
+                                                   "id":  4,
+                                                   "x":  630,
+                                                   "y":  1130
+                                               },
+                                               {
+                                                   "id":  5,
+                                                   "x":  500,
+                                                   "y":  990
+                                               }
+                                           ]
+                           }
+                       ]
+}

@@ -4,16 +4,20 @@
 #include "core/Types.h"
 #include "telemetry/RecordedFrame.h"
 
+#include <QList>
+#include <QPointF>
 #include <QWidget>
 #include <cstddef>
 #include <deque>
 #include <map>
+#include <vector>
 
 class QComboBox;
 class QChart;
 class QChartView;
 class QLineSeries;
 class QValueAxis;
+class TelemetryRecorder;
 
 class ChartDashboard : public QWidget
 {
@@ -25,12 +29,18 @@ public:
 
     void updateFromSnapshot(const WorldSnapshot &snapshot);
     void updateFromFrame(const RecordedFrame &frame);
+    void updateFromReplayWindow(const TelemetryRecorder &recorder, std::size_t currentIndex);
+    void updateFromReplayFrames(const std::vector<RecordedFrame> &frames);
+    void exitReplayView();
     void selectUav(int uavId);
     void clear();
 
     int selectedUavId() const;
     int batteryPointCount() const;
     int speedPointCount() const;
+    QList<QPointF> batteryPoints() const;
+    QList<QPointF> speedPoints() const;
+    bool isInReplayView() const;
 
 signals:
     void uavSelectionChanged(int uavId);
@@ -43,13 +53,22 @@ private:
         double speed = 0.0;
     };
 
-    void appendSampleData(double timeSec, const std::vector<UAVSnapshot> &uavs);
+    using HistoryMap = std::map<int, std::deque<SamplePoint>>;
+
+    void appendSampleToHistory(HistoryMap &target,
+                               double timeSec,
+                               const std::vector<UAVSnapshot> &uavs,
+                               bool truncateFutureOnRewind);
+    const HistoryMap &activeHistory() const;
+    void ensureValidSelection();
     void syncSelectorItems();
     void rebuildActiveSeries();
 
     std::size_t maxSamplesPerUav_ = 600;
     int selectedUavId_ = -1;
-    std::map<int, std::deque<SamplePoint>> history_;
+    bool inReplayView_ = false;
+    HistoryMap liveHistory_;
+    HistoryMap replayHistory_;
 
     QComboBox *uavSelector_ = nullptr;
     QChart *batteryChart_ = nullptr;

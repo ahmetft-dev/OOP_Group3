@@ -1,4 +1,6 @@
 #include "telemetry/TelemetryTableModel.h"
+#include <cmath>
+#include <type_traits>
 
 #include <QString>
 
@@ -55,6 +57,28 @@ namespace
 
 } // namespace
 
+namespace
+{
+    template <typename T, typename = void>
+    struct HasLandedAtBase : std::false_type {};
+
+    template <typename T>
+    struct HasLandedAtBase<T, std::void_t<decltype(std::declval<const T &>().landedAtBase)>> : std::true_type {};
+
+    template <typename T>
+    bool isLandedAtBase(const T &uav)
+    {
+        if constexpr (HasLandedAtBase<T>::value)
+        {
+            return uav.landedAtBase;
+        }
+        else
+        {
+            (void)uav;
+            return false;
+        }
+    }
+} // namespace
 TelemetryTableModel::TelemetryTableModel(QObject *parent)
     : QAbstractTableModel(parent) {}
 
@@ -103,7 +127,15 @@ QVariant TelemetryTableModel::data(const QModelIndex &index, int role) const
     case ColSpeed:
         return QStringLiteral("%1 m/s").arg(uav.speed, 0, 'f', 1);
     case ColAltitude:
-        return QStringLiteral("%1 m").arg(uav.altitude, 0, 'f', 1);
+        if (isLandedAtBase(uav))
+        {
+            return QStringLiteral("0.0 m");
+        }
+        if (std::isfinite(uav.altitude) && uav.altitude > 0.0)
+        {
+            return QStringLiteral("%1 m").arg(uav.altitude, 0, 'f', 1);
+        }
+        return QStringLiteral("\u2014");
     case ColBattery:
         return QStringLiteral("%1%").arg(uav.batteryPct, 0, 'f', 1);
     case ColMode:

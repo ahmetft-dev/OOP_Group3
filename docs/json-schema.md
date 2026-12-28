@@ -190,3 +190,21 @@ python scripts/generate_scenario.py --generate-presets
 # Generate a custom deterministic scenario
 python scripts/generate_scenario.py --seed 42 --uav-count 6 --formation V --output data/scenarios/custom.json
 ```
+
+## 14. Optional Mission Events (mission_events) & Validator CLI
+
+- Optional sequential one-shot target triggers: each event requires unique non-empty 'id', 'when' ('uavId', 'axis': 'x' or 'y', finite 'atLeast' in map bounds), and non-empty 'targets' ('id', 'x', 'y' inside map bounds and outside obstacles/no_fly_zones; radar_zones allowed).
+- 5-UAV demo files: data/scenarios/demo_circle_5uav_turn.json and data/scenarios/demo_v_5uav_turn.json.
+- CLI validator: python scripts/validate_json.py data/scenarios (returns 0 on success, 1 on missing/invalid files).
+
+## 15. Strict Validation & Parser Parity Rules
+
+Both the C++ loader (`ScenarioLoader` + `ScenarioValidator`) and Python CLI (`scripts/validate_json.py`) enforce the following rules identically:
+
+- **Strict upper map bounds:** All point coordinates (`base.position`, `uavs[].position`, `uavs[].target`, `uavs[].patrol_waypoints[]`, `mission_events[].targets[]`, zone centers/positions) and `mission_events[].when.atLeast` must satisfy `0 <= x < map.width` and `0 <= y < map.height` (right/bottom edges are excluded).
+- **Cross-type zone ID uniqueness:** IDs across `obstacles`, `no_fly_zones`, and `radar_zones` share a single unique namespace. `uavs[].id` must be a unique positive 32-bit signed integer (`1..2147483647`); `mission_events[].id` uses its own unique non-empty string namespace.
+- **Optional UAV field bounds:** When omitted, C++ defaults apply. When provided: `max_acceleration > 0`, `max_turn_rate_rad_per_sec > 0`, `sensor_duty` in `[0.0, 1.0]`, `payload_weight_kg >= 0.0` (with finite power `240 + 20 * payload_weight_kg`), and every `patrol_waypoints[i]` must be inside map bounds and outside obstacles/no-fly zones.
+- **Start safety:** `base.position` must not start inside an obstacle or no-fly zone, and no two UAVs may share identical start coordinates (`distance < 1e-6`). Radar zones allow `cost >= 0.0` and are soft cost regions, not hard obstacles.
+- **RFC 8259 JSON & numeric parity:** Escaped Unicode (`\uXXXX` and UTF-16 surrogate pairs) decodes to UTF-8 identically in C++ and Python; unescaped control characters (`0x00..0x1F`), leading zeros (`01`), booleans in numeric fields, non-string enum values, and out-of-range `seed` (`[0, 4294967295]`) are rejected cleanly without exceptions or tracebacks.
+- **Strict UTF-8 & surrogate validation:** Raw JSON input must be valid UTF-8 (overlong sequences, invalid continuation/start bytes, surrogate-range bytes, and code points above U+10FFFF are rejected). Unpaired UTF-16 surrogates in strings or object keys are rejected while valid surrogate pairs (e.g. \uD83D\uDE80) and multibyte UTF-8 characters (e.g. ş) are accepted.
+- **Numeric overflow & zone dimension type parity:** Non-finite or IEEE-754 overflowing numbers (e.g. 10**400) are rejected cleanly without unhandled exceptions. Optional zone dimension fields (width, height, adius) must be finite numbers whenever present and non-null, regardless of shape (valid  .0 defaults remain accepted).
