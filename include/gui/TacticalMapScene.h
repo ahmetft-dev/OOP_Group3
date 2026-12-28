@@ -55,7 +55,6 @@ private:
     int selectedUavId_ = -1;
     double defaultZoneRadius_ = 75.0;
 
-<<<<<<< HEAD
     bool drawingObstacle_ = false;
     QPointF drawStartPos_;
     QGraphicsRectItem* previewRectItem_ = nullptr;
@@ -66,12 +65,10 @@ private:
         QAbstractGraphicsShapeItem* item = nullptr;
     };
 
-=======
->>>>>>> origin/main
     QHash<int, UAVGraphicsItem*> uavItems_;
     QHash<int, PathGraphicsItem*> pathItems_;
-    QHash<int, ThreatZoneItem*> zoneItems_;
-    QHash<int, QGraphicsRectItem*> obstacleItems_;
+    QHash<QString, ThreatZoneItem*> zoneItems_;
+    QHash<QString, ObstacleVisual> obstacleItems_;
     QHash<int, QGraphicsEllipseItem*> relayRangeItems_;
 
     void updateBaseGraphics(const GuiWorldSnapshot& snapshot);

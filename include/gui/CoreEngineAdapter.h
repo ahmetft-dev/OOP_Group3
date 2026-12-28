@@ -2,9 +2,8 @@
 #define CORE_ENGIN_ADAPTER
 
 #include "gui/SimulationTypes.h"
-#include "core/SimulationEngine.h"
 #include "io/ScenarioManager.h"
-#include "navigation/NavigationService.h"
+#include "navigation/NavigationRuntime.h"
 #include "telemetry/ReplayController.h"
 #include "telemetry/TelemetryRecorder.h"
 
@@ -40,13 +39,10 @@ public:
     bool loadScenario(const QString& filePath, QString& errorOut) override;
 
     // Telemetry / Replay (Üye 4)
-<<<<<<< HEAD
     std::size_t currentReplayIndex() const override;
     std::optional<RecordedFrame> replayFrameAt(std::size_t index) const;
     const TelemetryRecorder& telemetryRecorder() const { return recorder_; }
 
-=======
->>>>>>> origin/main
     std::size_t replayFrameCount() const override;
     bool enterReplayMode() override;
     void exitReplayMode() override;
@@ -69,23 +65,16 @@ public:
 private:
     static Scenario makeDefaultScenario();
     void rebuildEngine();
-<<<<<<< HEAD
     bool tryRebuildEngine(const Scenario& targetScenario, QString* errorOut);
 
     GuiWorldSnapshot convertToGuiSnapshot(const WorldSnapshot& cw, const FormationStatus* formationStatus) const;
-=======
-    void syncNavigationMap(const WorldSnapshot& world);
-    GuiWorldSnapshot convertToGuiSnapshot(const WorldSnapshot& cw) const;
->>>>>>> origin/main
     GuiWorldSnapshot convertFrameToGuiSnapshot(const RecordedFrame& frame) const;
 
     Scenario scenario_;
     ScenarioManager scenarioManager_;
-    NavigationService navigation_;
-    std::unique_ptr<SimulationEngine> engine_;
+    std::unique_ptr<NavigationRuntime> runtime_;
     TelemetryRecorder recorder_;
     ReplayController replayController_;
-    int knownRevision_ = 0;
     int nextZoneId_ = 1;
     double replayTimeAccumulator_ = 0.0;
 

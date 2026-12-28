@@ -155,7 +155,6 @@ class GuiRegressionTest : public QObject {
     Q_OBJECT
 
 private slots:
-<<<<<<< HEAD
     void testLandedAtBaseAndRelayLabels() {
         GuiUAVSnapshot landed;
         landed.id = 1;
@@ -1507,8 +1506,6 @@ private slots:
 #endif
     }
 
-=======
->>>>>>> origin/main
     void testScenarioLoading() {
         CoreEngineAdapter engine;
         QString err;

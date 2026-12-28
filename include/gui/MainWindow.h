@@ -1,6 +1,9 @@
 #ifndef AEROGRID_MAINWINDOW_H
 #define AEROGRID_MAINWINDOW_H
 
+#include <cstddef>
+#include <optional>
+
 #include <QMainWindow>
 #include <QSizeF>
 #include <QSlider>
@@ -18,14 +21,11 @@
 #include "telemetry/ChartDashboard.h"
 #include "telemetry/TelemetryTableModel.h"
 #endif
-<<<<<<< HEAD
 
 class CoreEngineAdapter;
 class QComboBox;
 class QLabel;
 class QPushButton;
-=======
->>>>>>> origin/main
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -41,15 +41,12 @@ private slots:
     void onReplaySliderChanged(int index);
 
 private:
-<<<<<<< HEAD
     void rebuildChartUpToFrame(const CoreEngineAdapter* adapter, std::size_t targetIdx);
     void selectUavUnified(int uavId);
     void resetUiStateForNewRun();
     bool hasZoneOverlapWithUav(const ZoneSnapshot& zone, QString& warningOut) const;
     bool hasObstacleOverlapWarning(const ObstacleSnapshot& obs, QString& warningOut) const;
 
-=======
->>>>>>> origin/main
     void applyDarkTheme();
     void setupUi();
     void renderSnapshot(const GuiWorldSnapshot& s);
